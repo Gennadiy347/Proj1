@@ -10,7 +10,7 @@ function on(id, ev, fn) {
   if (el) el.addEventListener(ev, fn);
   else console.warn('[tower] нет элемента #' + id + ' — пропускаю обработчик');
 }
-const APP_VERSION = 'v1.6.2';
+const APP_VERSION = 'v1.6.3';
 
 /* ================= параметры ================= */
 // iPhone/iPad физически не могут «переварить» оседание 5000 тел (минуты на шагах
@@ -65,7 +65,9 @@ try {
 }
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.type = THREE.PCFShadowMap; // дешевле PCFSoft, почти та же картинка
+renderer.shadowMap.autoUpdate = false;        // тени пересчитываются только когда сцена живая
+renderer.shadowMap.needsUpdate = true;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
 
