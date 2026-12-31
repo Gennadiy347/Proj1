@@ -115,9 +115,9 @@ export default async function createRapierEngine() {
     sleepBody(h) { h.sleep(); },
 
     // обход ТОЛЬКО активных (не спящих) тел: O(активные), а не O(все)
-    // cb(handle, p, q) — поля p/q читаются сразу внутри cb (объекты переиспользуются rapier)
+    // cb(handle, p, q, body) — p/q переиспользуются rapier, читать сразу внутри cb
     forActive(cb) {
-      world.forEachActiveRigidBody((b) => cb(b.handle, b.translation(), b.rotation()));
+      world.forEachActiveRigidBody((b) => cb(b.handle, b.translation(), b.rotation(), b));
     },
 
     copyTransform(h) {
