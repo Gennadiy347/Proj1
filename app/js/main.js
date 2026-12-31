@@ -10,7 +10,7 @@ function on(id, ev, fn) {
   if (el) el.addEventListener(ev, fn);
   else console.warn('[tower] нет элемента #' + id + ' — пропускаю обработчик');
 }
-const APP_VERSION = 'v1.6.3';
+const APP_VERSION = 'v1.6.4';
 
 /* ================= параметры ================= */
 // iPhone/iPad физически не могут «переварить» оседание 5000 тел (минуты на шагах
@@ -147,6 +147,7 @@ let cores = [];               // { h, mesh, v0, boom }
 let built = false;
 let towerH = 10, towerExtent = 8;
 let awakeBlocks = 0;
+let coresMoving = false; // есть хотя бы одно летящее ядро (для теней/звука)
 let stepMs = 0;
 let shake = 0;
 let switching = false;        // идёт загрузка физического движка
@@ -425,8 +426,9 @@ function aimTarget() {
 // спавн одного снаряда
 function makeCore(r, mass, speed, dir, dist) {
   // спавн всегда ПЕРЕД камерой на безопасном расстоянии: минимум r+1.2 (иначе
-  // шар рождался у самого носа и «закрывал экран»), не дальше 3.5
-  const d = Math.max(r + 1.2, Math.min(3.5, dist - r - 0.1));
+  // шар рождался у самого носа и «закрывал экран»), не дальше 3.5;
+  // для крупных ядер (гигант r≈2) отодвигаем сильнее — r*2.8, чтобы не занимал кадр
+  const d = Math.max(r + 1.2, Math.min(3.5, dist - r - 0.1), r * 2.8);
   const spawn = camera.position.clone().addScaledVector(dir, d);
   spawn.y = Math.max(spawn.y, r + 0.05);
 
@@ -842,6 +844,25 @@ on('btnBuild', 'click', async () => {
 
 on('btnGear', 'click', () => $('panel').classList.toggle('hidden'));
 on('panelClose', 'click', () => $('panel').classList.add('hidden'));
+
+/* кнопки приближения/отдаления: тап — шаг, удержание — плавное движение */
+function zoomBy(f) {
+  const dir = camera.position.clone().sub(controls.target);
+  const len = clamp(dir.length() * f, controls.minDistance + 0.5, controls.maxDistance);
+  camera.position.copy(controls.target).addScaledVector(dir.normalize(), len);
+  controls.update();
+}
+function holdZoom(id, f) {
+  let iv = null;
+  const start = (ev) => { ev.preventDefault(); zoomBy(f); iv = setInterval(() => zoomBy(f), 140); };
+  const stop = () => { if (iv) { clearInterval(iv); iv = null; } };
+  const el = $(id);
+  if (!el) return;
+  el.addEventListener('pointerdown', start);
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach((e) => el.addEventListener(e, stop));
+}
+holdZoom('zoomIn', 0.82);
+holdZoom('zoomOut', 1.22);
 
 on('btnFire', 'click', fire);
 window.addEventListener('keydown', (e) => {

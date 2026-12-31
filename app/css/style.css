@@ -74,6 +74,34 @@ html, body {
   z-index: 20;
 }
 
+#zoomCol {
+  position: absolute;
+  top: calc(66px + var(--safe-top));
+  right: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+#zoomCol button {
+  width: 48px;
+  height: 48px;
+  border-radius: 13px;
+  border: 1px solid rgba(255,255,255,0.12);
+  background: var(--panel);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  color: var(--text);
+  font-size: 26px;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+}
+#zoomCol button:active {
+  background: rgba(255,255,255,0.18);
+}
+
 /* ---------- settings panel ---------- */
 #panel {
   position: absolute;
