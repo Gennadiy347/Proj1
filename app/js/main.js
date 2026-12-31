@@ -3,7 +3,7 @@ import { OrbitControls } from '../lib/OrbitControls.js';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-const APP_VERSION = 'v1.1.1';
+const APP_VERSION = 'v1.2.0';
 
 /* ================= параметры ================= */
 const BLOCKS_MAX = 5000;
