@@ -1,0 +1,98 @@
+// Rapier3D engine adapter — Rust compiled to WebAssembly (wasm inlined as base64)
+// https://rapier.rs
+export default async function createRapierEngine() {
+  const R = await import('../../lib/rapier.mjs');
+  await R.init(); // распаковка встроенного wasm
+
+  let world = null;
+  const OUT = { p: { x: 0, y: 0, z: 0 }, q: { x: 0, y: 0, z: 0, w: 1 } };
+
+  const api = {
+    id: 'rapier',
+    label: 'Rapier',
+    sub: 'Rust · WebAssembly',
+
+    async init() {},
+
+    createWorld() {
+      world = new R.World({ x: 0, y: -9.81, z: 0 });
+      world.timestep = 1 / 60;
+    },
+
+    addGround(x, y, z, hx, hy, hz) {
+      const rb = world.createRigidBody(R.RigidBodyDesc.fixed().setTranslation(x, y, z));
+      world.createCollider(
+        R.ColliderDesc.cuboid(hx, hy, hz).setFriction(0.7).setRestitution(0.05),
+        rb
+      );
+      return rb;
+    },
+
+    addBox(x, y, z, half, density) {
+      const rb = world.createRigidBody(
+        R.RigidBodyDesc.dynamic()
+          .setTranslation(x, y, z)
+          .setLinearDamping(0.01)
+          .setAngularDamping(0.05)
+      );
+      world.createCollider(
+        R.ColliderDesc.cuboid(half, half, half)
+          .setDensity(density)
+          .setFriction(0.55)
+          .setRestitution(0.05),
+        rb
+      );
+      return rb;
+    },
+
+    addSphere(x, y, z, r, mass) {
+      const rb = world.createRigidBody(
+        R.RigidBodyDesc.dynamic().setTranslation(x, y, z)
+      );
+      const volume = (4 / 3) * Math.PI * r * r * r;
+      world.createCollider(
+        R.ColliderDesc.ball(r)
+          .setDensity(mass / volume)
+          .setFriction(0.35)
+          .setRestitution(0.05),
+        rb
+      );
+      return rb;
+    },
+
+    launch(h, vx, vy, vz) {
+      h.setLinvel({ x: vx, y: vy, z: vz }, true);
+    },
+
+    remove(h) { world.removeRigidBody(h); },
+
+    step(dt, fixed, maxSub) {
+      // аккумулятор с фиксированным шагом
+      api._acc = (api._acc || 0) + dt;
+      let n = 0;
+      while (api._acc >= fixed && n < maxSub) {
+        world.timestep = fixed;
+        world.step();
+        api._acc -= fixed;
+        n++;
+      }
+      if (n === maxSub && api._acc > fixed) api._acc = 0; // не копим бесконечно
+    },
+
+    isSleeping(h) { return h.isSleeping(); },
+
+    copyTransform(h) {
+      const p = h.translation();
+      const q = h.rotation();
+      OUT.p.x = p.x; OUT.p.y = p.y; OUT.p.z = p.z;
+      OUT.q.x = q.x; OUT.q.y = q.y; OUT.q.z = q.z; OUT.q.w = q.w;
+      return OUT;
+    },
+
+    destroyWorld() {
+      if (world) { world.free(); world = null; }
+    },
+  };
+
+  return api;
+}

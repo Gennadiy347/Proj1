@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Башня и ядро</title>
+<meta name="description" content="Физический симулятор: разрушение башни из кубиков ядром. Три физических движка: Rapier, Jolt, Cannon.js.">
+<meta name="theme-color" content="#12141a">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Башня">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" href="./icons/icon-192.png" sizes="192x192">
+<link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+<link rel="stylesheet" href="./css/style.css">
+</head>
+<body>
+<canvas id="scene"></canvas>
+
+<div id="stats" aria-live="off"></div>
+
+<button id="btnGear" aria-label="Настройки">⚙</button>
+
+<div id="panel" class="hidden" role="dialog" aria-label="Настройки симуляции">
+  <div class="panel-head">
+    <h2>Настройки</h2>
+    <button id="panelClose" aria-label="Закрыть">✕</button>
+  </div>
+
+  <div class="row">
+    <div class="row-label">Блоков в башне <b id="vBlocks">500</b></div>
+    <input id="rBlocks" type="range" min="100" max="1000" step="50" value="500" inputmode="none">
+  </div>
+
+  <div class="row">
+    <div class="row-label">Размер ядра <b id="vCore">0.5 м</b></div>
+    <input id="rCore" type="range" min="0.3" max="1.5" step="0.1" value="0.5" inputmode="none">
+  </div>
+
+  <div class="row">
+    <div class="row-label">Скорость ядра <b id="vSpeed">40 м/с</b></div>
+    <input id="rSpeed" type="range" min="15" max="80" step="5" value="40" inputmode="none">
+  </div>
+
+  <div class="row-label">Физический движок</div>
+  <div class="engines" id="engines">
+    <button class="eng" data-engine="rapier">Rapier<small>Rust · WebAssembly</small></button>
+    <button class="eng" data-engine="jolt">Jolt<small>C++ · WebAssembly</small></button>
+    <button class="eng" data-engine="cannon">Cannon<small>JavaScript</small></button>
+  </div>
+
+  <button id="btnBuild" class="build">🧱&nbsp; Построить башню</button>
+  <p class="note">Ядро летит из точки обзора камеры в центр башни. Вращай камеру одним пальцем, приближай двумя.</p>
+</div>
+
+<button id="btnFire" class="fire" disabled><span class="fire-emoji">🔥</span><span class="fire-text">ОГОНЬ</span></button>
+
+<div id="toast" class="hidden"></div>
+
+<div id="loading" class="hidden">
+  <div class="spin"></div>
+  <div id="loadingText">Загрузка…</div>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "./lib/three.module.js"
+  }
+}
+</script>
+<script type="module" src="./js/main.js"></script>
+<script>
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', function () {
+    navigator.serviceWorker.register('./sw.js').catch(function () {});
+  });
+}
+</script>
+</body>
+</html>
