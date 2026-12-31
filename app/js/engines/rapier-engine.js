@@ -47,7 +47,10 @@ export default async function createRapierEngine() {
 
     addSphere(x, y, z, r, mass) {
       const rb = world.createRigidBody(
-        R.RigidBodyDesc.dynamic().setTranslation(x, y, z)
+        R.RigidBodyDesc.dynamic()
+          .setTranslation(x, y, z)
+          .setLinearDamping(0.02)
+          .setAngularDamping(0.6) // иначе ядро катится бесконечно и не засыпает
       );
       const volume = (4 / 3) * Math.PI * r * r * r;
       world.createCollider(
@@ -84,6 +87,14 @@ export default async function createRapierEngine() {
     isSleeping(h) { return h.isSleeping(); },
 
     getVel(h) { return h.linvel(); },
+
+    sleepBody(h) { h.sleep(); },
+
+    // обход ТОЛЬКО активных (не спящих) тел: O(активные), а не O(все)
+    // cb(handle, p, q) — поля p/q читаются сразу внутри cb (объекты переиспользуются rapier)
+    forActive(cb) {
+      world.forEachActiveRigidBody((b) => cb(b.handle, b.translation(), b.rotation()));
+    },
 
     copyTransform(h) {
       const p = h.translation();
