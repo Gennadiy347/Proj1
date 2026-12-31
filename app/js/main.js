@@ -10,14 +10,12 @@ function on(id, ev, fn) {
   if (el) el.addEventListener(ev, fn);
   else console.warn('[tower] нет элемента #' + id + ' — пропускаю обработчик');
 }
-const APP_VERSION = 'v1.6.4';
+const APP_VERSION = 'v1.6.5';
 
 /* ================= параметры ================= */
-// iPhone/iPad физически не могут «переварить» оседание 5000 тел (минуты на шагах
-// солвера) — поэтому на мобильных потолок 1500 (сон за ~3 c), на десктопе 5000
-const IS_MOBILE = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent)
-  || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.platform));
-const BLOCKS_MAX = IS_MOBILE ? 1500 : 5000;
+// 5000 доступны везде: гарантированный сон обеспечивает calm-сном (через 8 c
+// после постройки/выстрела всё медленное засыпает принудительно) + сторож солвера
+const BLOCKS_MAX = 5000;
 const params = { blocks: 800, coreR: 0.5, speed: 40, shape: 'ring', bMat: 'stone', cMat: 'iron', proj: 'normal', sound: true };
 try { Object.assign(params, JSON.parse(localStorage.getItem('towerParams') || '{}')); } catch (e) { /* по умолчанию */ }
 
@@ -369,10 +367,8 @@ function rebuild() {
   resetCrosshair();
 
   toast(`«${SHAPE_META[params.shape]}» из ${BLOCK_MATS[params.bMat].label.toLowerCase()}: ${layout.pts.length} бл · ${layout.layers} сл`, 2000);
-  if (IS_MOBILE) {
-    toast('Башня устаканивается (2-4 c) — затем 60 FPS', 2600);
-  } else if (params.blocks > 3000) {
-    toast(`${params.blocks} блоков: оседание ~20-30 c, затем 60 FPS`, 3500);
+  if (layout.pts.length > 2500) {
+    toast(`${layout.pts.length} блоков: оседание подольше (10-20 c), затем 60 FPS`, 3500);
   }
 }
 
@@ -863,6 +859,21 @@ function holdZoom(id, f) {
 }
 holdZoom('zoomIn', 0.82);
 holdZoom('zoomOut', 1.22);
+
+/* подписи «от … до» на всех ползунках: читаем min/max прямо из разметки */
+(function decorateRanges() {
+  document.querySelectorAll('#panel input[type="range"]').forEach((inp) => {
+    const unit = inp.dataset.unit || '';
+    const fmt = (v) => {
+      const n = parseFloat(v);
+      return (n % 1 !== 0 ? n.toFixed(1) : String(Math.round(n))) + unit;
+    };
+    const ends = document.createElement('div');
+    ends.className = 'range-ends';
+    ends.innerHTML = `<span>${fmt(inp.min)}</span><span>${fmt(inp.max)}</span>`;
+    inp.after(ends);
+  });
+})();
 
 on('btnFire', 'click', fire);
 window.addEventListener('keydown', (e) => {

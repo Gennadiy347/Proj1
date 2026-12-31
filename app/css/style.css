@@ -102,6 +102,17 @@ html, body {
   background: rgba(255,255,255,0.18);
 }
 
+/* подписи «от … до» под ползунками */
+.range-ends {
+  display: flex;
+  justify-content: space-between;
+  margin: 2px 2px 0;
+  font-size: 11px;
+  color: var(--muted, rgba(255,255,255,0.55));
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 /* ---------- settings panel ---------- */
 #panel {
   position: absolute;
