@@ -2,7 +2,7 @@ name: Deploy PWA to GitHub Pages
 
 on:
   push:
-    branches: [main, arena/70768a68-proj1]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
