@@ -2,9 +2,10 @@ import * as THREE from 'three';
 import { OrbitControls } from '../lib/OrbitControls.js';
 
 const $ = (id) => document.getElementById(id);
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
 /* ================= параметры ================= */
-const params = { blocks: 500, coreR: 0.5, speed: 40, engine: 'rapier' };
+const params = { blocks: 500, coreR: 0.5, speed: 40, engine: 'rapier', shape: 'ring', shotMode: 'camera', azimuth: 0, aimH: 40 };
 try { Object.assign(params, JSON.parse(localStorage.getItem('towerParams') || '{}')); } catch (e) { /* по умолчанию */ }
 
 const ENGINE_META = {
@@ -12,11 +13,25 @@ const ENGINE_META = {
   jolt:   { file: './engines/jolt-engine.js',   label: 'Jolt',   sub: 'C++ · WASM' },
   cannon: { file: './engines/cannon-engine.js', label: 'Cannon', sub: 'JavaScript' },
 };
+const SHAPE_META = {
+  ring:    'Кольцо',
+  solid:   'Сплошная',
+  pyramid: 'Пирамида',
+  wall:    'Стена',
+};
 
 if (!ENGINE_META[params.engine]) params.engine = 'rapier';
+if (!SHAPE_META[params.shape]) params.shape = 'ring';
+if (params.shotMode !== 'camera' && params.shotMode !== 'azimuth') params.shotMode = 'camera';
 if (!Number.isFinite(params.blocks)) params.blocks = 500;
+params.blocks = clamp(Math.round(params.blocks / 100) * 100, 100, 2000);
 if (!Number.isFinite(params.coreR) || params.coreR < 0.3 || params.coreR > 1.5) params.coreR = 0.5;
 if (!Number.isFinite(params.speed) || params.speed < 15 || params.speed > 80) params.speed = 40;
+if (!Number.isFinite(params.azimuth)) params.azimuth = 0;
+params.azimuth = clamp(params.azimuth, 0, 360);
+if (!Number.isFinite(params.aimH)) params.aimH = 40;
+params.aimH = clamp(params.aimH, 5, 95);
+
 function saveParams() { try { localStorage.setItem('towerParams', JSON.stringify(params)); } catch (e) { /* ignore */ } }
 
 /* ================= three.js сцена ================= */
@@ -94,7 +109,7 @@ scene.add(new THREE.HemisphereLight(0xbcd7ff, 0x6b5b4c, 0.55));
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(1200, 1200),
+    new THREE.PlaneGeometry(1600, 1600),
     new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95, metalness: 0 })
   );
   ground.rotation.x = -Math.PI / 2;
@@ -108,7 +123,7 @@ let blockMesh = null;
 let blocks = [];          // { h, i, dirty }
 let cores = [];           // { h, mesh }
 let built = false;
-let towerH = 10, towerW = 5;
+let towerH = 10, towerExtent = 8;
 let awakeBlocks = 0;
 let stepMs = 0;
 let shake = 0;
@@ -122,36 +137,86 @@ const _M = new THREE.Matrix4();
 const _P = new THREE.Vector3();
 const _Q = new THREE.Quaternion();
 const _S = new THREE.Vector3(1, 1, 1);
-const _dir = new THREE.Vector3();
-const _target = new THREE.Vector3();
 
-/* ================= раскладка башни ================= */
-function towerLayout(n) {
-  const size = 1;
-  const s = Math.max(4, Math.min(20, Math.round(Math.sqrt(n / 8.8))));
-  const p = 4 * s - 4;                 // блоков в одном кольце-ряду
-  const L = Math.max(1, Math.floor(n / p));
-  const rem = n - p * L;               // неполное верхнее кольцо
-
-  const ring = [];
-  for (let i = 0; i < s; i++) ring.push([i, 0]);
-  for (let j = 1; j < s; j++) ring.push([s - 1, j]);
-  for (let i = s - 2; i >= 0; i--) ring.push([i, s - 1]);
-  for (let j = s - 2; j >= 1; j--) ring.push([0, j]);
-
-  const pts = [];
-  const off = (s - 1) / 2;
-  for (let l = 0; l < L; l++) {
-    const y = size / 2 + l * size + l * 0.001;
-    for (const [ix, iz] of ring) pts.push({ x: (ix - off) * size, y, z: (iz - off) * size });
+/* ================= раскладки башен ================= */
+// каждая раскладка генерирует точки снизу вверх и обрезается ровно до n блоков
+function finishLayout(all, n) {
+  const pts = all.slice(0, n);
+  let maxTop = 0, extent = 0;
+  for (const p of pts) {
+    if (p.y > maxTop) maxTop = p.y;
+    extent = Math.max(extent, Math.hypot(p.x, p.z));
   }
-  if (rem > 0) {
-    const y = size / 2 + L * size + L * 0.001;
-    for (let k = 0; k < rem; k++) pts.push({ x: (ring[k][0] - off) * size, y, z: (ring[k][1] - off) * size });
-  }
-  const layers = L + (rem > 0 ? 1 : 0);
-  return { pts, side: s, layers, h: layers * size };
+  const layers = new Set(pts.map((p) => p.y.toFixed(2))).size;
+  return { pts, layers, h: maxTop + 0.5, extent: Math.max(extent + 0.5, 3) };
 }
+
+function ringRow(s) {
+  const row = [];
+  for (let i = 0; i < s; i++) row.push([i, 0]);
+  for (let j = 1; j < s; j++) row.push([s - 1, j]);
+  for (let i = s - 2; i >= 0; i--) row.push([i, s - 1]);
+  for (let j = s - 2; j >= 1; j--) row.push([0, j]);
+  return row;
+}
+
+function layoutRing(n) {
+  const s = Math.round(clamp(Math.sqrt(n / 8.8), 4, 20));
+  const p = 4 * s - 4;
+  const row = ringRow(s);
+  const off = (s - 1) / 2;
+  const all = [];
+  for (let l = 0; l < Math.ceil(n / p); l++) {
+    const y = 0.5 + l;
+    for (const [ix, iz] of row) all.push({ x: (ix - off), y, z: (iz - off) });
+  }
+  return finishLayout(all, n);
+}
+
+function layoutSolid(n) {
+  const s = Math.round(clamp(Math.sqrt(n / 10), 4, 14));
+  const off = (s - 1) / 2;
+  const all = [];
+  for (let l = 0; l < Math.ceil(n / (s * s)); l++) {
+    const y = 0.5 + l;
+    for (let i = 0; i < s; i++)
+      for (let j = 0; j < s; j++)
+        all.push({ x: i - off, y, z: j - off });
+  }
+  return finishLayout(all, n);
+}
+
+function layoutPyramid(n) {
+  const S = Math.round(clamp(Math.sqrt(n / 5.4), 5, 16));
+  const all = [];
+  let l = 0;
+  while (all.length < n) {
+    const s = Math.max(4, S - (l >> 1));
+    const off = (s - 1) / 2;
+    for (let i = 0; i < s; i++)
+      for (let j = 0; j < s; j++)
+        all.push({ x: i - off, y: 0.5 + l, z: j - off });
+    l++;
+    if (s === 4 && l > 200) break; // страховка
+  }
+  return finishLayout(all, n);
+}
+
+function layoutWall(n) {
+  let H = Math.round(clamp(Math.sqrt(n / 8), 4, 26));
+  let W = Math.ceil(n / (2 * H));
+  if (W > 60) { H = Math.min(26, Math.ceil(n / 120)); W = Math.ceil(n / (2 * H)); }
+  const all = [];
+  for (let l = 0; l < H; l++) {
+    const y = 0.5 + l;
+    for (const x of [-0.5, 0.5])
+      for (let j = 0; j < W; j++)
+        all.push({ x, y, z: j - (W - 1) / 2 });
+  }
+  return finishLayout(all, n);
+}
+
+const LAYOUTS = { ring: layoutRing, solid: layoutSolid, pyramid: layoutPyramid, wall: layoutWall };
 
 /* ================= построение ================= */
 function clearSceneObjects() {
@@ -166,9 +231,9 @@ function rebuild() {
   clearSceneObjects();
   engine.destroyWorld();
   engine.createWorld();
-  engine.addGround(0, -1, 0, 600, 1, 600);
+  engine.addGround(0, -1, 0, 800, 1, 800);
 
-  const layout = towerLayout(params.blocks);
+  const layout = LAYOUTS[params.shape](params.blocks);
   blockMesh = new THREE.InstancedMesh(blockGeo, blockMat, layout.pts.length);
   blockMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   blockMesh.castShadow = true;
@@ -189,18 +254,20 @@ function rebuild() {
   scene.add(blockMesh);
 
   towerH = layout.h;
-  towerW = layout.side;
+  towerExtent = layout.extent;
   frameTower();
   built = true;
   $('btnFire').disabled = false;
 
-  toast(`Башня: ${layout.pts.length} блоков · ${layout.layers} слоёв · ${ENGINE_META[params.engine].label}`);
+  toast(`Башня «${SHAPE_META[params.shape]}»: ${layout.pts.length} бл · ${layout.layers} сл · ${ENGINE_META[params.engine].label}`);
+  if (params.engine === 'cannon' && params.blocks > 1200) {
+    toast('Cannon.js (чистый JS) с таким числом блоков будет тормозить — попробуйте Rapier или Jolt', 4500);
+  }
 }
 
 function frameTower() {
   const h = Math.max(towerH, 6);
-  const w = Math.max(towerW, 4);
-  const dist = Math.max(11, h * 1.35, w * 2.6);
+  const dist = Math.max(12, h * 1.35, towerExtent * 2.3);
   camera.position.set(dist * 0.72, h * 0.85, dist * 0.72);
   controls.target.set(0, h * 0.42, 0);
   controls.minDistance = 3;
@@ -209,39 +276,48 @@ function frameTower() {
 
   sun.position.set(h * 1.1, h * 2.4, h * 0.9);
   const sc = sun.shadow.camera;
-  const ext = (h + w) * 0.95 + 6;
+  const ext = (h + towerExtent) * 0.95 + 6;
   sc.left = -ext; sc.right = ext; sc.top = ext; sc.bottom = -ext;
-  sc.near = 1; sc.far = h * 6 + 60;
+  sc.near = 1; sc.far = h * 6 + 80;
   sc.updateProjectionMatrix();
 
   scene.fog.near = dist * 1.2;
   scene.fog.far = dist * 7;
 }
 
-/* ================= выстрел ================= */
+/* ================= выстрел и прицел ================= */
+function computeShot() {
+  const ty = clamp(towerH * params.aimH / 100, 0.5, Math.max(0.6, towerH - 0.3));
+  const target = new THREE.Vector3((Math.random() - 0.5) * 0.6, ty, (Math.random() - 0.5) * 0.6);
+  let spawn;
+  if (params.shotMode === 'camera') {
+    const dir = target.clone().sub(camera.position).normalize();
+    spawn = camera.position.clone().addScaledVector(dir, 2.5);
+    spawn.y = Math.max(spawn.y, params.coreR + 0.05);
+  } else {
+    const az = params.azimuth * Math.PI / 180;
+    const dist = Math.max(12, towerExtent * 2.2 + 6);
+    spawn = new THREE.Vector3(-Math.sin(az) * dist, Math.max(ty, params.coreR + 0.05), -Math.cos(az) * dist);
+  }
+  const dir = target.clone().sub(spawn).normalize();
+  return { spawn, dir, target };
+}
+
 function fire() {
   if (!built || !engine) return;
-  _target.set(
-    (Math.random() - 0.5) * 0.8,
-    Math.min(towerH * 0.45, towerH - 1.2),
-    (Math.random() - 0.5) * 0.8
-  );
-  _dir.copy(_target).sub(camera.position).normalize();
-
-  const spawn = camera.position.clone().addScaledVector(_dir, 2.5);
-  spawn.y = Math.max(spawn.y, params.coreR + 0.05);
+  const { spawn, dir } = computeShot();
 
   const mass = 7800 * (4 / 3) * Math.PI * params.coreR * params.coreR * params.coreR; // чугун
   const h = engine.addSphere(spawn.x, spawn.y, spawn.z, params.coreR, mass);
-  engine.launch(h, _dir.x * params.speed, _dir.y * params.speed, _dir.z * params.speed);
+  engine.launch(h, dir.x * params.speed, dir.y * params.speed, dir.z * params.speed);
 
   const mesh = new THREE.Mesh(new THREE.SphereGeometry(params.coreR, 36, 24), coreMat);
   mesh.castShadow = true;
   mesh.position.copy(spawn);
   scene.add(mesh);
-  cores.push({ h, mesh, dirty: true });
+  cores.push({ h, mesh });
 
-  if (cores.length > 5) {
+  if (cores.length > 6) {
     const old = cores.shift();
     engine.remove(old.h);
     scene.remove(old.mesh);
@@ -249,6 +325,26 @@ function fire() {
   }
 
   shake = 0.55;
+}
+
+// пунктирная линия прицела (видна при открытом меню настроек)
+const aimGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
+const aimLine = new THREE.Line(aimGeo, new THREE.LineDashedMaterial({
+  color: 0xffb03c, dashSize: 0.8, gapSize: 0.55, transparent: true, opacity: 0.9,
+}));
+aimLine.frustumCulled = false;
+aimLine.visible = false;
+scene.add(aimLine);
+
+function updateAimPreview() {
+  const open = !$('panel').classList.contains('hidden');
+  const show = open && built;
+  if (show) {
+    const { spawn, target } = computeShot();
+    aimGeo.setFromPoints([spawn, target]);
+    aimLine.computeLineDistances();
+  }
+  aimLine.visible = show;
 }
 
 /* ================= синхронизация физика -> графика ================= */
@@ -283,18 +379,26 @@ function syncCores() {
 async function setEngine(id) {
   const meta = ENGINE_META[id];
   setLoading(true, `Загрузка ${meta.label}…`);
+  const prev = engine;
   try {
     if (!engineCache[id]) {
       const mod = await import(meta.file);
       engineCache[id] = await mod.default();
     }
-    engine = engineCache[id];
+    const next = engineCache[id];
+    // Старые тела принадлежат СТАРОМУ движку: очищаем сцену ДО переключения,
+    // иначе хэндлы уйдут в новый движок с ещё не созданным миром (краш).
+    clearSceneObjects();
+    built = false;
+    $('btnFire').disabled = true;
+    engine = next;
+    if (prev && prev !== next) prev.destroyWorld();
     await nextFrame(); nextFrame();
     rebuild();
     toast(`${meta.label} готов · ${meta.sub}`);
   } catch (e) {
     console.error(e);
-    toast('Ошибка загрузки движка: ' + (e && e.message ? e.message : e), 5000);
+    toast('Ошибка: ' + (e && e.message ? e.message : e), 5000);
   }
   setLoading(false);
 }
@@ -320,6 +424,7 @@ function animate() {
   }
 
   controls.update();
+  updateAimPreview();
 
   if (shake > 0) {
     const k = shake * 0.16;
@@ -356,23 +461,31 @@ window.addEventListener('orientationchange', () => setTimeout(resize, 250));
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
 /* ================= UI ================= */
-function fmtBlocks(n) { return n + ' бл.'; }
-
 function syncUI() {
   $('rBlocks').value = params.blocks;
   $('rCore').value = params.coreR;
   $('rSpeed').value = params.speed;
-  $('vBlocks').textContent = fmtBlocks(params.blocks);
+  $('rAz').value = params.azimuth;
+  $('rAim').value = params.aimH;
+  $('vBlocks').textContent = params.blocks + ' бл.';
   $('vCore').textContent = params.coreR.toFixed(1) + ' м';
   $('vSpeed').textContent = params.speed + ' м/с';
+  $('vAz').textContent = params.azimuth + '°';
+  $('vAim').textContent = params.aimH + '%';
   document.querySelectorAll('.eng').forEach((b) =>
-    b.classList.toggle('active', b.dataset.engine === params.engine)
-  );
+    b.classList.toggle('active', b.dataset.engine === params.engine));
+  document.querySelectorAll('.shp').forEach((b) =>
+    b.classList.toggle('active', b.dataset.shape === params.shape));
+  document.querySelectorAll('.sm').forEach((b) =>
+    b.classList.toggle('active', b.dataset.mode === params.shotMode));
+  $('azRow').classList.toggle('hidden', params.shotMode !== 'azimuth');
 }
 
-$('rBlocks').addEventListener('input', (e) => { params.blocks = +e.target.value; $('vBlocks').textContent = fmtBlocks(params.blocks); saveParams(); });
+$('rBlocks').addEventListener('input', (e) => { params.blocks = +e.target.value; $('vBlocks').textContent = params.blocks + ' бл.'; saveParams(); });
 $('rCore').addEventListener('input', (e) => { params.coreR = +e.target.value; $('vCore').textContent = params.coreR.toFixed(1) + ' м'; saveParams(); });
 $('rSpeed').addEventListener('input', (e) => { params.speed = +e.target.value; $('vSpeed').textContent = params.speed + ' м/с'; saveParams(); });
+$('rAz').addEventListener('input', (e) => { params.azimuth = +e.target.value; $('vAz').textContent = params.azimuth + '°'; saveParams(); });
+$('rAim').addEventListener('input', (e) => { params.aimH = +e.target.value; $('vAim').textContent = params.aimH + '%'; saveParams(); });
 
 $('engines').addEventListener('click', (e) => {
   const btn = e.target.closest('.eng');
@@ -381,6 +494,22 @@ $('engines').addEventListener('click', (e) => {
   saveParams();
   syncUI();
   setEngine(params.engine);
+});
+
+$('shapes').addEventListener('click', (e) => {
+  const btn = e.target.closest('.shp');
+  if (!btn || btn.dataset.shape === params.shape) return;
+  params.shape = btn.dataset.shape;
+  saveParams();
+  syncUI();
+});
+
+$('shotModes').addEventListener('click', (e) => {
+  const btn = e.target.closest('.sm');
+  if (!btn || btn.dataset.mode === params.shotMode) return;
+  params.shotMode = btn.dataset.mode;
+  saveParams();
+  syncUI();
 });
 
 $('btnBuild').addEventListener('click', async () => {

@@ -30,7 +30,7 @@
 
   <div class="row">
     <div class="row-label">Блоков в башне <b id="vBlocks">500</b></div>
-    <input id="rBlocks" type="range" min="100" max="1000" step="50" value="500" inputmode="none">
+    <input id="rBlocks" type="range" min="100" max="2000" step="100" value="500" inputmode="none">
   </div>
 
   <div class="row">
@@ -43,6 +43,14 @@
     <input id="rSpeed" type="range" min="15" max="80" step="5" value="40" inputmode="none">
   </div>
 
+  <div class="row-label">Конфигурация башни</div>
+  <div class="shapes" id="shapes">
+    <button class="shp" data-shape="ring">Кольцо</button>
+    <button class="shp" data-shape="solid">Сплошная</button>
+    <button class="shp" data-shape="pyramid">Пирамида</button>
+    <button class="shp" data-shape="wall">Стена</button>
+  </div>
+
   <div class="row-label">Физический движок</div>
   <div class="engines" id="engines">
     <button class="eng" data-engine="rapier">Rapier<small>Rust · WebAssembly</small></button>
@@ -50,8 +58,22 @@
     <button class="eng" data-engine="cannon">Cannon<small>JavaScript</small></button>
   </div>
 
+  <div class="row-label">Направление выстрела</div>
+  <div class="shot-modes" id="shotModes">
+    <button class="sm" data-mode="camera">С камеры</button>
+    <button class="sm" data-mode="azimuth">По азимуту</button>
+  </div>
+  <div class="row az-row" id="azRow">
+    <div class="row-label">Азимут <b id="vAz">0°</b></div>
+    <input id="rAz" type="range" min="0" max="360" step="5" value="0" inputmode="none">
+  </div>
+  <div class="row">
+    <div class="row-label">Высота попадания <b id="vAim">40%</b></div>
+    <input id="rAim" type="range" min="5" max="95" step="5" value="40" inputmode="none">
+  </div>
+
   <button id="btnBuild" class="build">🧱&nbsp; Построить башню</button>
-  <p class="note">Ядро летит из точки обзора камеры в центр башни. Вращай камеру одним пальцем, приближай двумя.</p>
+  <p class="note">Пунктир показывает линию прицела (виден при открытом меню). Вращай камеру одним пальцем, приближай двумя.</p>
 </div>
 
 <button id="btnFire" class="fire" disabled><span class="fire-emoji">🔥</span><span class="fire-text">ОГОНЬ</span></button>
