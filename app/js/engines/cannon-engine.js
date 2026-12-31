@@ -61,14 +61,16 @@ export default async function createCannonEngine() {
     },
 
     launch(h, vx, vy, vz) {
+      if (!world) return;
       h.wakeUp();
       h.velocity.set(vx, vy, vz);
       h.angularVelocity.set(0, 0, 0);
     },
 
-    remove(h) { world.removeBody(h); },
+    remove(h) { if (world) world.removeBody(h); },
 
     step(dt, fixed, maxSub) {
+      if (!world) return;
       world.step(fixed, dt, maxSub);
     },
 
