@@ -1,6 +1,6 @@
 // Service Worker: офлайн-кэш для PWA «Башня и ядро»
 // Оболочка пре-кэшируется, тяжёлые WASM-движки кэшируются при первом использовании.
-const VERSION = 'tower-v1.2.0';
+const VERSION = 'tower-v1.3.0';
 const SHELL_CACHE = VERSION + '-shell';
 const RUNTIME_CACHE = VERSION + '-runtime';
 
