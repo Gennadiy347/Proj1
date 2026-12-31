@@ -1,15 +1,17 @@
 // Service Worker: офлайн-кэш для PWA «Башня и ядро»
 // Оболочка пре-кэшируется, тяжёлые WASM-движки кэшируются при первом использовании.
-const VERSION = 'tower-v1.5.2';
+const VERSION = 'tower-v1.5.3';
 const SHELL_CACHE = VERSION + '-shell';
 const RUNTIME_CACHE = VERSION + '-runtime';
 
+// Shell перечисляет УЖЕ версионируемые URL (совпадают с теми, что просит index.html).
+// Новая версия = новые URL = ни старый HTTP-кэш, ни старый SW-кэш не могут подмешаться.
 const SHELL = [
   './',
   './index.html',
-  './css/style.css',
-  './js/main.js',
-  './js/engines/rapier-engine.js',
+  './css/style.css?v=1.5.3',
+  './js/main.js?v=1.5.3',
+  './js/engines/rapier-engine.js?v=1.5.3',
   './lib/rapier.mjs',
   './lib/three.module.js',
   './lib/three.core.js',

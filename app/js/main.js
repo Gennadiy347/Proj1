@@ -10,7 +10,7 @@ function on(id, ev, fn) {
   if (el) el.addEventListener(ev, fn);
   else console.warn('[tower] нет элемента #' + id + ' — пропускаю обработчик');
 }
-const APP_VERSION = 'v1.5.2';
+const APP_VERSION = 'v1.5.3';
 
 /* ================= параметры ================= */
 const BLOCKS_MAX = 5000;
@@ -98,7 +98,7 @@ controls.minDistance = 3;
 
 const sun = new THREE.DirectionalLight(0xfff1dc, 2.6);
 sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.mapSize.set(1024, 1024); // упрощённые тени: 1024 вместо 2048 — вдвое дешевле
 sun.shadow.bias = -0.0004;
 sun.shadow.normalBias = 0.03;
 scene.add(sun);
@@ -148,6 +148,7 @@ let switching = false;        // идёт загрузка физическог�
 let origPos = null;           // исходные позиции блоков
 let counted = null;           // 1 — блок уже учтён
 let destroyed = 0;
+let lastFireT = -1e9;         // когда был последний выстрел (для гарантированного сна)
 
 // перекрестие: доля экрана 0..1 (можно тянуть пальцем)
 let crossFx = 0.5, crossFy = 0.5;
@@ -469,6 +470,7 @@ function fire() {
   sfxInit();
   sfxShot();
   shake = params.proj === 'giant' ? 0.9 : 0.55;
+  lastFireT = performance.now();
 }
 
 /* ================= звук (WebAudio, полностью процедурный) ================= */
@@ -600,8 +602,10 @@ function syncBlocks() {
 }
 
 function syncCores(dt) {
+  coresMoving = false;
   const gone = [];
   for (const c of cores) {
+    if (!engine.isSleeping(c.h)) coresMoving = true;
     const t = engine.copyTransform(c.h);
     c.mesh.position.set(t.p.x, t.p.y, t.p.z);
     c.mesh.quaternion.set(t.q.x, t.q.y, t.q.z, t.q.w);
@@ -647,7 +651,7 @@ async function initEngine() {
   switching = true;
   setLoading(true, 'Загрузка Rapier…');
   try {
-    const mod = await import('./engines/rapier-engine.js');
+    const mod = await import('./engines/rapier-engine.js?v=' + APP_VERSION);
     engine = await mod.default();
     await nextFrame(); nextFrame();
     rebuild();
@@ -683,6 +687,8 @@ function animate() {
       sfxUpdate(dt);
     } catch (e) { /* ошибка физики не должна останавливать рендер */ }
     stepMs += (performance.now() - t0 - stepMs) * 0.08;
+    // тени пересчитываются только когда сцена живая; в покое — заморожены (экономия GPU)
+    renderer.shadowMap.needsUpdate = awakeBlocks > 0 || coresMoving;
   }
 
   // вспышки взрывов
