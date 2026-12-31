@@ -17,10 +17,11 @@ const SHAPE_META = {
   wall:    'Стена',
 };
 // материалы блоков: плотность и трение дают разное поведение, палитры — разный вид
+// (трение льда 0.18: скользкий, но конструкция из него ещё может стоять; 0.045 — «стена из мыла», плывёт)
 const BLOCK_MATS = {
   wood:  { label: 'Дерево', density: 650,  friction: 0.55, hue: [0.055, 0.105], sat: [0.38, 0.55], light: [0.34, 0.55] },
   stone: { label: 'Камень', density: 2500, friction: 0.72, hue: [0.60, 0.66],  sat: [0.01, 0.07], light: [0.40, 0.62] },
-  ice:   { label: 'Лёд',    density: 900,  friction: 0.045,hue: [0.52, 0.58],  sat: [0.22, 0.45], light: [0.62, 0.85] },
+  ice:   { label: 'Лёд',    density: 900,  friction: 0.18, hue: [0.52, 0.58],  sat: [0.22, 0.45], light: [0.62, 0.85] },
 };
 // материалы ядра: масса = плотность × объём
 const CORE_MATS = {
@@ -236,11 +237,14 @@ function layoutWall(n) {
   let W = Math.ceil(n / (2 * H));
   if (W > 60) { H = Math.min(26, Math.ceil(n / 120)); W = Math.ceil(n / (2 * H)); }
   const all = [];
+  // перевязка «как кирпичная кладка»: нечётные ряды смещены на полблока,
+  // блок лежит на стыке двух нижних — стена держит себя сама, а не трением колонн
   for (let l = 0; l < H; l++) {
     const y = 0.5 + l;
+    const off = (l & 1) ? 0.5 : 0;
     for (const x of [-0.5, 0.5])
       for (let j = 0; j < W; j++)
-        all.push({ x, y, z: j - (W - 1) / 2 });
+        all.push({ x, y, z: j - (W - 1) / 2 + off });
   }
   return finishLayout(all, n);
 }
@@ -606,7 +610,10 @@ function animate() {
     const ts = slowmoT > 0 ? 0.33 : 1;
     const t0 = performance.now();
     try {
-      engine.step(dt * ts, 1 / 60, 3);
+      // адаптивные подшаги: при тяжёлой физике (тысячи тел в обале) снижаем
+      // число шагов симуляции, чтобы FPS не проваливался; качество рендера не трогаем
+      const maxSub = stepMs > 45 ? 1 : stepMs > 22 ? 2 : 3;
+      engine.step(dt * ts, 1 / 60, maxSub);
       syncBlocks();
       syncCores(dt);
       sfxUpdate(dt);
