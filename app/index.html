@@ -13,7 +13,7 @@
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" href="./icons/icon-192.png" sizes="192x192">
 <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
-<link rel="stylesheet" href="./css/style.css?v=1.6.4">
+<link rel="stylesheet" href="./css/style.css?v=1.6.5">
 </head>
 <body>
 <canvas id="scene"></canvas>
@@ -37,17 +37,17 @@
 
   <div class="row">
     <div class="row-label">Блоков в башне <b id="vBlocks">800</b></div>
-    <input id="rBlocks" type="range" min="100" max="5000" step="100" value="800" inputmode="none">
+    <input id="rBlocks" type="range" min="100" max="5000" step="100" value="800" inputmode="none" data-unit="">
   </div>
 
   <div class="row">
     <div class="row-label">Размер ядра <b id="vCore">0.5 м</b></div>
-    <input id="rCore" type="range" min="0.3" max="1.5" step="0.1" value="0.5" inputmode="none">
+    <input id="rCore" type="range" min="0.3" max="1.5" step="0.1" value="0.5" inputmode="none" data-unit=" м">
   </div>
 
   <div class="row">
     <div class="row-label">Скорость ядра <b id="vSpeed">40 м/с</b></div>
-    <input id="rSpeed" type="range" min="15" max="80" step="5" value="40" inputmode="none">
+    <input id="rSpeed" type="range" min="15" max="80" step="5" value="40" inputmode="none" data-unit=" м/с">
   </div>
 
   <div class="row-label">Конфигурация башни</div>
@@ -67,7 +67,7 @@
 
   <div class="row">
     <div class="row-label">Размер ядра <b id="vCore">0.5 м</b></div>
-    <input id="rCore" type="range" min="0.3" max="1.5" step="0.1" value="0.5" inputmode="none">
+    <input id="rCore" type="range" min="0.3" max="1.5" step="0.1" value="0.5" inputmode="none" data-unit=" м">
   </div>
 
   <div class="row-label">Материал ядра</div>
@@ -80,7 +80,7 @@
 
   <div class="row">
     <div class="row-label">Скорость ядра <b id="vSpeed">40 м/с</b></div>
-    <input id="rSpeed" type="range" min="15" max="80" step="5" value="40" inputmode="none">
+    <input id="rSpeed" type="range" min="15" max="80" step="5" value="40" inputmode="none" data-unit=" м/с">
   </div>
 
   <div class="row-label">Тип снаряда</div>
@@ -114,7 +114,7 @@
   }
 }
 </script>
-<script type="module" src="./js/main.js?v=1.6.4"></script>
+<script type="module" src="./js/main.js?v=1.6.5"></script>
 <script>
 window.__towerBooted = false;
 if ('serviceWorker' in navigator) {
