@@ -3,6 +3,7 @@ import { OrbitControls } from '../lib/OrbitControls.js';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const APP_VERSION = 'v1.1.1';
 
 /* ================= параметры ================= */
 const params = { blocks: 500, coreR: 0.5, speed: 40, engine: 'rapier', shape: 'ring', shotMode: 'camera', azimuth: 0, aimH: 40 };
@@ -127,6 +128,7 @@ let towerH = 10, towerExtent = 8;
 let awakeBlocks = 0;
 let stepMs = 0;
 let shake = 0;
+let switching = false;
 const engineCache = {};
 
 const blockGeo = new THREE.BoxGeometry(0.97, 0.97, 0.97);
@@ -377,6 +379,8 @@ function syncCores() {
 
 /* ================= загрузка движка ================= */
 async function setEngine(id) {
+  if (switching) { toast('Дождитесь загрузки движка…'); return; } // защита от гонки при быстрых тапах
+  switching = true;
   const meta = ENGINE_META[id];
   setLoading(true, `Загрузка ${meta.label}…`);
   const prev = engine;
@@ -395,11 +399,14 @@ async function setEngine(id) {
     if (prev && prev !== next) prev.destroyWorld();
     await nextFrame(); nextFrame();
     rebuild();
+    setStickyErr('');
     toast(`${meta.label} готов · ${meta.sub}`);
   } catch (e) {
     console.error(e);
-    toast('Ошибка: ' + (e && e.message ? e.message : e), 5000);
+    setStickyErr((e && e.message) || String(e));
+    toast('Ошибка: ' + ((e && e.message) || e), 5000);
   }
+  switching = false;
   setLoading(false);
 }
 
@@ -445,9 +452,19 @@ function animate() {
 }
 
 function updateStats() {
-  $('stats').textContent =
-    `${fpsVal} FPS · ${ENGINE_META[params.engine].label}\n` +
-    `в движении: ${awakeBlocks} · физика: ${stepMs.toFixed(1)} мс`;
+  const lines = [
+    `${APP_VERSION} · ${fpsVal} FPS · ${ENGINE_META[params.engine].label}`,
+    `в движении: ${awakeBlocks} · физика: ${stepMs.toFixed(1)} мс`,
+  ];
+  if (stickyErr) lines.push('⚠ ' + stickyErr);
+  $('stats').textContent = lines.join('\n');
+}
+
+// липкая ошибка: не исчезает как toast, пока не устранится
+let stickyErr = '';
+function setStickyErr(msg) {
+  stickyErr = msg || '';
+  updateStats();
 }
 
 function resize() {
@@ -462,23 +479,21 @@ canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
 /* ================= UI ================= */
 function syncUI() {
-  $('rBlocks').value = params.blocks;
-  $('rCore').value = params.coreR;
-  $('rSpeed').value = params.speed;
-  $('rAz').value = params.azimuth;
-  $('rAim').value = params.aimH;
-  $('vBlocks').textContent = params.blocks + ' бл.';
-  $('vCore').textContent = params.coreR.toFixed(1) + ' м';
-  $('vSpeed').textContent = params.speed + ' м/с';
-  $('vAz').textContent = params.azimuth + '°';
-  $('vAim').textContent = params.aimH + '%';
+  const set = (id, val) => { const el = $(id); if (el) el.value = val; };
+  const put = (id, text) => { const el = $(id); if (el) el.textContent = text; };
+  set('rBlocks', params.blocks); put('vBlocks', params.blocks + ' бл.');
+  set('rCore', params.coreR);    put('vCore', params.coreR.toFixed(1) + ' м');
+  set('rSpeed', params.speed);   put('vSpeed', params.speed + ' м/с');
+  set('rAz', params.azimuth);    put('vAz', params.azimuth + '°');
+  set('rAim', params.aimH);      put('vAim', params.aimH + '%');
   document.querySelectorAll('.eng').forEach((b) =>
     b.classList.toggle('active', b.dataset.engine === params.engine));
   document.querySelectorAll('.shp').forEach((b) =>
     b.classList.toggle('active', b.dataset.shape === params.shape));
   document.querySelectorAll('.sm').forEach((b) =>
     b.classList.toggle('active', b.dataset.mode === params.shotMode));
-  $('azRow').classList.toggle('hidden', params.shotMode !== 'azimuth');
+  const azRow = $('azRow');
+  if (azRow) azRow.classList.toggle('hidden', params.shotMode !== 'azimuth');
 }
 
 $('rBlocks').addEventListener('input', (e) => { params.blocks = +e.target.value; $('vBlocks').textContent = params.blocks + ' бл.'; saveParams(); });
@@ -519,8 +534,10 @@ $('btnBuild').addEventListener('click', async () => {
   try {
     await nextFrame(); nextFrame();
     rebuild();
+    setStickyErr('');
   } catch (e) {
     console.error(e);
+    setStickyErr('построение: ' + ((e && e.message) || e));
     toast('Ошибка построения: ' + (e && e.message ? e.message : e), 5000);
   } finally {
     setLoading(false); // спиннер закрывается даже при ошибке
