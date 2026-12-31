@@ -311,10 +311,12 @@ function animate() {
 
   if (engine && built) {
     const t0 = performance.now();
-    engine.step(dt, 1 / 60, 3);
+    try {
+      engine.step(dt, 1 / 60, 3);
+      syncBlocks();
+      syncCores();
+    } catch (e) { /* ошибка физики не должна останавливать рендер */ }
     stepMs += (performance.now() - t0 - stepMs) * 0.08;
-    syncBlocks();
-    syncCores();
   }
 
   controls.update();
@@ -385,9 +387,15 @@ $('btnBuild').addEventListener('click', async () => {
   if (!engine) { setEngine(params.engine); return; }
   $('panel').classList.add('hidden');
   setLoading(true, 'Построение башни…');
-  await nextFrame(); nextFrame();
-  rebuild();
-  setLoading(false);
+  try {
+    await nextFrame(); nextFrame();
+    rebuild();
+  } catch (e) {
+    console.error(e);
+    toast('Ошибка построения: ' + (e && e.message ? e.message : e), 5000);
+  } finally {
+    setLoading(false); // спиннер закрывается даже при ошибке
+  }
 });
 
 $('btnGear').addEventListener('click', () => $('panel').classList.toggle('hidden'));

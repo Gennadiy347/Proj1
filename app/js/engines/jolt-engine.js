@@ -102,13 +102,15 @@ export default async function createJoltEngine() {
     },
 
     launch(h, vx, vy, vz) {
+      if (!bi) return;
       bi.ActivateBody(h.GetID());
       bi.SetLinearVelocity(h.GetID(), new Jolt.Vec3(vx, vy, vz));
     },
 
-    remove(h) { bi.RemoveBody(h.GetID()); },
+    remove(h) { if (bi) bi.RemoveBody(h.GetID()); },
 
     step(dt, fixed, maxSub) {
+      if (!jolt) return;
       const steps = Math.max(1, Math.min(maxSub, Math.round(dt / fixed)));
       jolt.Step(Math.min(dt, 0.05), steps);
     },

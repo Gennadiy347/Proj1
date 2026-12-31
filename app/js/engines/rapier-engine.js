@@ -61,12 +61,14 @@ export default async function createRapierEngine() {
     },
 
     launch(h, vx, vy, vz) {
+      if (!world) return;
       h.setLinvel({ x: vx, y: vy, z: vz }, true);
     },
 
-    remove(h) { world.removeRigidBody(h); },
+    remove(h) { if (world) world.removeRigidBody(h); },
 
     step(dt, fixed, maxSub) {
+      if (!world) return;
       // аккумулятор с фиксированным шагом
       api._acc = (api._acc || 0) + dt;
       let n = 0;
