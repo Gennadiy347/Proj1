@@ -141,8 +141,6 @@ let switching = false;        // идёт загрузка физическог�
 let origPos = null;           // исходные позиции блоков
 let counted = null;           // 1 — блок уже учтён
 let destroyed = 0;
-let goldSet = new Set();      // индексы золотых блоков-призов
-let goldCount = 0;
 
 // перекрестие: доля экрана 0..1 (можно тянуть пальцем)
 let crossFx = 0.5, crossFy = 0.5;
@@ -290,8 +288,6 @@ function clearSceneObjects() {
   blocks = [];
   handleIdx = new Map();
   destroyed = 0;
-  goldSet = new Set();
-  goldCount = 0;
 }
 
 function blockColor(col) {
@@ -320,11 +316,6 @@ function rebuild() {
   counted = new Uint8Array(layout.pts.length);
   handleIdx = new Map();
 
-  // золотые блоки-призы: ~4% кладки (мин. 2 шт) — ищи и разбивай
-  goldSet = new Set();
-  const goldTarget = Math.max(2, Math.round(layout.pts.length * 0.04));
-  while (goldSet.size < goldTarget) goldSet.add((Math.random() * layout.pts.length) | 0);
-
   const col = new THREE.Color();
   layout.pts.forEach((pt, i) => {
     const h = engine.addBox(pt.x, pt.y, pt.z, 0.5, bm.density, bm.friction);
@@ -333,8 +324,7 @@ function rebuild() {
     _M.compose(_P, _Q, _S);
     blockMesh.setMatrixAt(i, _M);
     origPos[i * 3] = pt.x; origPos[i * 3 + 1] = pt.y; origPos[i * 3 + 2] = pt.z;
-    if (goldSet.has(i)) col.setHSL(0.13, 0.95, 0.55);
-    else blockColor(col);
+    blockColor(col);
     blockMesh.setColorAt(i, col);
     blocks.push({ i });
     handleIdx.set(h.handle, i);
@@ -541,7 +531,6 @@ function playTone(freq, dur, gain) {
 function sfxShot() { playTone(95, 0.3, 0.5); playNoise(0.22, 500, 0.4); }
 function sfxBoom() { playTone(52, 0.7, 0.9); playNoise(0.55, 320, 0.7); }
 function sfxExplosion() { playTone(40, 1.0, 1.0); playNoise(0.85, 260, 0.95); playNoise(0.4, 1200, 0.35); }
-function sfxChime() { playTone(880, 0.28, 0.22); setTimeout(() => playTone(1318, 0.4, 0.2), 90); }
 function sfxThud(v) { playNoise(0.09, 600 + Math.random() * 900, Math.min(0.22, v)); }
 
 function sfxUpdate(dt) {
@@ -594,7 +583,6 @@ function syncBlocks() {
       if (dx * dx + dy * dy + dz * dz > 2.25) {
         counted[i] = 1;
         destroyed++;
-        if (goldSet.has(i)) { goldCount++; sfxChime(); }
       }
     }
     awake++;
@@ -726,7 +714,7 @@ function animate() {
 function updateStats() {
   const lines = [
     `${APP_VERSION} · ${fpsVal} FPS · Rapier · ${blocks.length} бл`,
-    `в движении: ${awakeBlocks} · физика: ${stepMs.toFixed(1)} мс · 💥 ${destroyed} · 🏆 ${goldCount}`,
+    `в движении: ${awakeBlocks} · физика: ${stepMs.toFixed(1)} мс · 💥 ${destroyed}`,
   ];
   if (stickyErr) lines.push('⚠ ' + stickyErr);
   $('stats').textContent = lines.join('\n');
@@ -787,31 +775,11 @@ $('cmats').addEventListener('click', (e) => {
   syncUI();
 });
 
-$('projs').addEventListener('click', (e) => {
-  const btn = e.target.closest('.shp');
-  if (!btn || btn.dataset.p === params.proj) return;
-  params.proj = btn.dataset.p;
-  saveParams();
-  syncUI();
-});
-
 $('optSound').addEventListener('click', () => {
   params.sound = !params.sound;
   saveParams();
   if (params.sound) sfxInit();
   syncUI();
-});
-
-$('btnUpdate').addEventListener('click', async () => {
-  toast('Проверяю обновление…');
-  try {
-    const reg = await navigator.serviceWorker?.getRegistration?.();
-    if (reg) await reg.update();
-  } catch (e) { /* ignore */ }
-  setTimeout(() => {
-    try { sessionStorage.removeItem('towerReloadGuard'); } catch (e) { /* ignore */ }
-    location.reload();
-  }, 1200);
 });
 
 $('btnBuild').addEventListener('click', async () => {
@@ -859,47 +827,22 @@ function setStickyErr(msg) {
   updateStats();
 }
 
-/* ================= самостоятельное обновление ================= */
-// iOS-PWA "спящей" вкладкой не проверяет обновления; вотчдог сравнивает версию
-// страницы и версию Service Worker — если они разошлись, страница перезагружается
-// (один раз на причину за сессию, чтобы не зациклиться)
-const RELOAD_GUARD = 'towerReloadGuard';
-function guardedReload(reason) {
-  try {
-    if (sessionStorage.getItem(RELOAD_GUARD) === reason) {
-      setStickyErr('не удалось обновить кэш — закройте приложение полностью и откройте заново');
-      return false;
-    }
-    sessionStorage.setItem(RELOAD_GUARD, reason);
-    location.reload();
-    return true;
-  } catch (e) { location.reload(); return true; }
-}
-
+/* ================= проверка новой версии (без перезагрузок) ================= */
+// тихая проверка раз в запуск: если версия SW отличается — просто подсказка тостом.
+// Никаких авто-перезагрузок: они вызывали «ошибку кэша» из-за HTTP-кэша GitHub Pages.
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    // новый SW перехватил страницу: перезагрузка, чтобы подхватить новый код
-    guardedReload('cc');
-  });
-  navigator.serviceWorker.addEventListener('message', (ev) => {
-    if (ev.data && ev.data.type === 'VERSION' && ev.data.version !== APP_VERSION) {
-      guardedReload('ver-' + ev.data.version);
-    }
-  });
-}
-
-async function swCheckVersion() {
-  if (!('serviceWorker' in navigator)) return;
-  try {
-    if (!navigator.serviceWorker.controller) return;
-    const ch = new MessageChannel();
-    ch.port1.onmessage = (ev) => {
-      if (ev.data && ev.data.type === 'VERSION' && ev.data.version !== APP_VERSION) {
-        guardedReload('ver-' + ev.data.version);
-      }
-    };
-    navigator.serviceWorker.controller.postMessage({ type: 'GET_VERSION' }, [ch.port2]);
-  } catch (e) { /* ignore */ }
+  setTimeout(() => {
+    try {
+      if (!navigator.serviceWorker.controller) return;
+      const ch = new MessageChannel();
+      ch.port1.onmessage = (ev) => {
+        if (ev.data && ev.data.type === 'VERSION' && ev.data.version !== 'tower-' + APP_VERSION) {
+          toast('Доступна новая версия — закройте приложение полностью и откройте снова', 6000);
+        }
+      };
+      navigator.serviceWorker.controller.postMessage({ type: 'GET_VERSION' }, [ch.port2]);
+    } catch (e) { /* ignore */ }
+  }, 2500);
 }
 
 /* ================= старт ================= */
@@ -911,4 +854,3 @@ updateCrosshairPos();
 aimPointers();
 animate();
 initEngine();
-setTimeout(swCheckVersion, 1500);
