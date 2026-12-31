@@ -10,7 +10,7 @@ function on(id, ev, fn) {
   if (el) el.addEventListener(ev, fn);
   else console.warn('[tower] нет элемента #' + id + ' — пропускаю обработчик');
 }
-const APP_VERSION = 'v1.5.3';
+const APP_VERSION = 'v1.6.0';
 
 /* ================= параметры ================= */
 const BLOCKS_MAX = 5000;
@@ -41,7 +41,7 @@ const CORE_MATS = {
 if (!SHAPE_META[params.shape]) params.shape = 'ring';
 if (!BLOCK_MATS[params.bMat]) params.bMat = 'stone';
 if (!CORE_MATS[params.cMat]) params.cMat = 'iron';
-if (!['normal', 'boom', 'shotgun', 'giant'].includes(params.proj)) params.proj = 'normal';
+if (!['normal', 'shotgun', 'giant'].includes(params.proj)) params.proj = 'normal';
 params.sound = params.sound !== false;
 if (!Number.isFinite(params.blocks)) params.blocks = 800;
 params.blocks = clamp(Math.round(params.blocks / 100) * 100, 100, BLOCKS_MAX);
@@ -134,7 +134,8 @@ scene.add(new THREE.HemisphereLight(0xbcd7ff, 0x6b5b4c, 0.55));
 /* ================= состояние ================= */
 let engine = null;
 let blockMesh = null;
-let blocks = [];              // { i }
+let blocks = [];              // { i, h, fixed }
+let neighbors = [];           // индексы соседей по исходной кладке
 let handleIdx = new Map();    // rapier handle -> индекс в blocks
 let cores = [];               // { h, mesh, v0, boom }
 let built = false;
@@ -290,10 +291,9 @@ function aimPointers() {
 function clearSceneObjects() {
   for (const c of cores) { engine && engine.remove(c.h); scene.remove(c.mesh); c.mesh.geometry.dispose(); }
   cores = [];
-  for (const f of fxList) { scene.remove(f.mesh); f.mesh.material.dispose(); }
-  fxList.length = 0;
   if (blockMesh) { scene.remove(blockMesh); blockMesh.dispose(); blockMesh = null; }
   blocks = [];
+  neighbors = [];
   handleIdx = new Map();
   destroyed = 0;
 }
@@ -323,6 +323,15 @@ function rebuild() {
   origPos = new Float32Array(layout.pts.length * 3);
   counted = new Uint8Array(layout.pts.length);
   handleIdx = new Map();
+
+  // соседство по исходной решётке (для распространения обвала: потерял опору — падай)
+  const grid = new Map();
+  const gkey = (x, y, z) => Math.round(x * 2) + ',' + Math.round(y * 2) + ',' + Math.round(z * 2);
+  layout.pts.forEach((p, i) => grid.set(gkey(p.x, p.y, p.z), i));
+  const NB = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+  neighbors = layout.pts.map((p) =>
+    NB.map(([dx, dy, dz]) => grid.get(gkey(p.x + dx, p.y + dy, p.z + dz)))
+      .filter((v) => v !== undefined));
 
   const col = new THREE.Color();
   layout.pts.forEach((pt, i) => {
@@ -399,25 +408,14 @@ function aimTarget() {
   return camera.position.clone().addScaledVector(dir, 80);
 }
 
-// спавн одного снаряда и вспышка взрыва
-const fxGeo = new THREE.SphereGeometry(1, 20, 14);
-const fxList = []; // { mesh, t, r0 }
-
-function spawnFx(x, y, z, r0) {
-  const mesh = new THREE.Mesh(fxGeo, new THREE.MeshBasicMaterial({
-    color: 0xffa040, transparent: true, opacity: 0.75, depthWrite: false,
-  }));
-  mesh.position.set(x, y, z);
-  mesh.scale.setScalar(r0);
-  scene.add(mesh);
-  fxList.push({ mesh, t: 0, r0 });
-}
-
-function makeCore(r, mass, speed, dir, explosive) {
-  const spawn = camera.position.clone().addScaledVector(dir, Math.min(2.5, 3 + towerExtent));
+// спавн одного снаряда
+function makeCore(r, mass, speed, dir, dist) {
+  // спавн всегда ПЕРЕД камерой на безопасном расстоянии: минимум r+1.2 (иначе
+  // шар рождался у самого носа и «закрывал экран»), не дальше 3.5
+  const d = Math.max(r + 1.2, Math.min(3.5, dist - r - 0.1));
+  const spawn = camera.position.clone().addScaledVector(dir, d);
   spawn.y = Math.max(spawn.y, r + 0.05);
 
-  const cm = CORE_MATS[params.cMat];
   const h = engine.addSphere(spawn.x, spawn.y, spawn.z, r, mass);
   engine.launch(h, dir.x * speed, dir.y * speed, dir.z * speed);
 
@@ -425,9 +423,7 @@ function makeCore(r, mass, speed, dir, explosive) {
   mesh.castShadow = true;
   mesh.position.copy(spawn);
   scene.add(mesh);
-  const c = { h, mesh, v0: speed, boom: false, explosive, r };
-  c.radius = r * 6 + 1;                                 // радиус взрыва
-  c.power = 16000 * (r / 0.5) * (0.5 + 0.5 * cm.density / 7800); // сила взрыва от массы
+  const c = { h, mesh, v0: speed, boom: false, r };
   cores.push(c);
 
   if (cores.length > 14) {
@@ -442,6 +438,7 @@ function fire() {
   if (!built || !engine) return;
   const cm = CORE_MATS[params.cMat];
   const target = aimTarget();
+  const dist = target.distanceTo(camera.position);
   const dir0 = target.clone().sub(camera.position);
   dir0.normalize();
 
@@ -457,14 +454,14 @@ function fire() {
         .addScaledVector(v, (Math.random() - 0.5) * 0.16)
         .normalize();
       const sp = params.speed * (0.92 + Math.random() * 0.16);
-      makeCore(r, cm.density * (4 / 3) * Math.PI * r * r * r, sp, dir, false);
+      makeCore(r, cm.density * (4 / 3) * Math.PI * r * r * r, sp, dir, dist);
     }
   } else if (params.proj === 'giant') {
-    const r = Math.min(2.4, params.coreR * 1.7);
-    makeCore(r, cm.density * (4 / 3) * Math.PI * r * r * r, params.speed, dir0, false);
+    const r = Math.min(2.0, params.coreR * 1.6);
+    makeCore(r, cm.density * (4 / 3) * Math.PI * r * r * r, params.speed, dir0, dist);
   } else {
     makeCore(params.coreR, cm.density * (4 / 3) * Math.PI * params.coreR * params.coreR * params.coreR,
-      params.speed, dir0, params.proj === 'boom');
+      params.speed, dir0, dist);
   }
 
   sfxInit();
@@ -539,7 +536,6 @@ function playTone(freq, dur, gain) {
 
 function sfxShot() { playTone(95, 0.3, 0.5); playNoise(0.22, 500, 0.4); }
 function sfxBoom() { playTone(52, 0.7, 0.9); playNoise(0.55, 320, 0.7); }
-function sfxExplosion() { playTone(40, 1.0, 1.0); playNoise(0.85, 260, 0.95); playNoise(0.4, 1200, 0.35); }
 function sfxThud(v) { playNoise(0.09, 600 + Math.random() * 900, Math.min(0.22, v)); }
 
 function sfxUpdate(dt) {
@@ -575,35 +571,58 @@ function sfxUpdate(dt) {
   }
 }
 
+/* ================= будилка блоков ================= */
+// блоки создаются СПЯЩИМИ (ноль физики до выстрела). Ядро будит блоки ударом
+// (контакт в Rapier пробивает сон), а соседи просыпаются при потере опоры —
+// когда соседний блок заметно сдвинулся, иначе «висят в воздухе».
+function wakeNeighbors(i) {
+  const nb = neighbors[i];
+  if (!nb) return;
+  for (const j of nb) {
+    const b = blocks[j];
+    if (b && !b.woke) { b.woke = true; engine.wakeBody(b.h); }
+  }
+}
+
 /* ================= синхронизация физика -> графика ================= */
 // обходим только АКТИВНЫЕ тела (Rapier сам знает, кто движется): O(движущиеся) вместо O(все блоки)
 function syncBlocks() {
   let awake = 0, updated = false;
-  engine.forActive((handle, p, q) => {
+  // через 8 c после выстрела всё медленное принудительно засыпает
+  const calm = performance.now() - lastFireT > 8000;
+  const toSleep = [];
+  engine.forActive((handle, p, q, body) => {
     const i = handleIdx.get(handle);
     if (i === undefined) return;
     _P.set(p.x, p.y, p.z);
     _Q.set(q.x, q.y, q.z, q.w);
     _M.compose(_P, _Q, _S);
     blockMesh.setMatrixAt(i, _M);
+    const o = i * 3;
+    const dx = p.x - origPos[o], dy = p.y - origPos[o + 1], dz = p.z - origPos[o + 2];
+    const disp2 = dx * dx + dy * dy + dz * dz;
     if (counted && !counted[i]) {
-      const o = i * 3;
-      const dx = p.x - origPos[o], dy = p.y - origPos[o + 1], dz = p.z - origPos[o + 2];
-      if (dx * dx + dy * dy + dz * dz > 2.25) {
+      if (disp2 > 2.25) {
         counted[i] = 1;
         destroyed++;
       }
     }
+    // потеря опоры: блок заметно сдвинулся — будим исходных соседей
+    if (disp2 > 0.12) wakeNeighbors(i);
+    if (calm) {
+      const v = engine.getVel(body);
+      if (v.x * v.x + v.y * v.y + v.z * v.z < 2.25) toSleep.push(body); // < 1.5 м/с
+    }
     awake++;
     updated = true;
   });
+  for (const b of toSleep) engine.sleepBody(b);
   if (updated) blockMesh.instanceMatrix.needsUpdate = true;
   awakeBlocks = awake;
 }
 
 function syncCores(dt) {
   coresMoving = false;
-  const gone = [];
   for (const c of cores) {
     if (!engine.isSleeping(c.h)) coresMoving = true;
     const t = engine.copyTransform(c.h);
@@ -616,15 +635,6 @@ function syncCores(dt) {
       const near = Math.hypot(t.p.x, t.p.z) < towerExtent + 4 && t.p.y < towerH + 3;
       if (sp < c.v0 * 0.65 && near) {
         c.boom = true;
-        if (c.explosive) {
-          // 💥 взрыв: радиальный импульс всем телам в радиусе
-          engine.explode(t.p.x, t.p.y, t.p.z, c.radius, c.power);
-          spawnFx(t.p.x, t.p.y, t.p.z, Math.max(c.r, 0.4));
-          sfxExplosion();
-          shake = 1.0;
-          gone.push(c);
-          continue;
-        }
         sfxBoom();
         shake = Math.max(shake, 0.75);
       }
@@ -636,12 +646,6 @@ function syncCores(dt) {
         if (c.slowT > 1.2) { engine.sleepBody(c.h); c.slowT = 0; }
       } else c.slowT = 0;
     }
-  }
-  for (const c of gone) {
-    engine.remove(c.h);
-    scene.remove(c.mesh);
-    c.mesh.geometry.dispose();
-    cores.splice(cores.indexOf(c), 1);
   }
 }
 
@@ -682,6 +686,8 @@ function animate() {
       // число шагов симуляции, чтобы FPS не проваливался; качество рендера не трогаем
       const maxSub = stepMs > 45 ? 1 : stepMs > 22 ? 2 : 3;
       engine.step(dt, 1 / 60, maxSub);
+      handleContacts();
+      activateNearCores();
       syncBlocks();
       syncCores(dt);
       sfxUpdate(dt);
@@ -689,19 +695,6 @@ function animate() {
     stepMs += (performance.now() - t0 - stepMs) * 0.08;
     // тени пересчитываются только когда сцена живая; в покое — заморожены (экономия GPU)
     renderer.shadowMap.needsUpdate = awakeBlocks > 0 || coresMoving;
-  }
-
-  // вспышки взрывов
-  for (let i = fxList.length - 1; i >= 0; i--) {
-    const f = fxList[i];
-    f.t += dt;
-    f.mesh.scale.setScalar(f.r0 + f.t * 26);
-    f.mesh.material.opacity = Math.max(0, 0.75 - f.t * 1.8);
-    if (f.mesh.material.opacity <= 0) {
-      scene.remove(f.mesh);
-      f.mesh.material.dispose();
-      fxList.splice(i, 1);
-    }
   }
 
   controls.update();
