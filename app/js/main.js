@@ -3,7 +3,7 @@ import { OrbitControls } from '../lib/OrbitControls.js';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-const APP_VERSION = 'v1.3.0';
+const APP_VERSION = 'v1.4.0';
 
 /* ================= параметры ================= */
 const BLOCKS_MAX = 5000;
@@ -126,7 +126,8 @@ scene.add(new THREE.HemisphereLight(0xbcd7ff, 0x6b5b4c, 0.55));
 /* ================= состояние ================= */
 let engine = null;
 let blockMesh = null;
-let blocks = [];              // { h, i, dirty }
+let blocks = [];              // { i }
+let handleIdx = new Map();    // rapier handle -> индекс в blocks
 let cores = [];               // { h, mesh, v0, boom }
 let built = false;
 let towerH = 10, towerExtent = 8;
@@ -141,6 +142,11 @@ let origPos = null;           // исходные позиции блоков
 let counted = null;           // 1 — блок уже учтён
 let destroyed = 0;
 
+// перекрестие: доля экрана 0..1 (можно тянуть пальцем)
+let crossFx = 0.5, crossFy = 0.5;
+let aiming = false;           // палец тащит перекрестие
+const AIM_GRAB_R = 60;        // радиус захвата, px
+
 const blockGeo = new THREE.BoxGeometry(0.97, 0.97, 0.97);
 const blockMat = new THREE.MeshStandardMaterial({ roughness: 0.82, metalness: 0.02 });
 
@@ -148,7 +154,7 @@ const _M = new THREE.Matrix4();
 const _P = new THREE.Vector3();
 const _Q = new THREE.Quaternion();
 const _S = new THREE.Vector3(1, 1, 1);
-const _ZERO2 = new THREE.Vector2(0, 0);
+const _cross2 = new THREE.Vector2(0, 0);
 const _ray = new THREE.Raycaster();
 
 const coreMatCache = {};
@@ -246,11 +252,36 @@ function setCrosshair(on) {
   $('crosshair').classList.toggle('hidden', !on);
 }
 
+// aim-драг: capture-фаза (document) перехватывает касания РАНЬШЕ OrbitControls;
+// касание рядом с перекрестием тащит прицел, камера остаётся на месте
+function aimPointers() {
+  document.addEventListener('pointerdown', (e) => {
+    if (!built || e.target !== canvas || e.pointerType === 'mouse' && e.button !== 0) return;
+    const dx = e.clientX - crossFx * window.innerWidth;
+    const dy = e.clientY - crossFy * window.innerHeight;
+    if (dx * dx + dy * dy < AIM_GRAB_R * AIM_GRAB_R) {
+      aiming = true;
+      e.stopPropagation();
+    }
+  }, true);
+  document.addEventListener('pointermove', (e) => {
+    if (!aiming) return;
+    e.stopPropagation();
+    crossFx = clamp(e.clientX / window.innerWidth, 0.05, 0.95);
+    crossFy = clamp(e.clientY / window.innerHeight, 0.07, 0.93);
+    updateCrosshairPos();
+  }, true);
+  const stop = () => { aiming = false; };
+  document.addEventListener('pointerup', stop, true);
+  document.addEventListener('pointercancel', stop, true);
+}
+
 function clearSceneObjects() {
   for (const c of cores) { engine && engine.remove(c.h); scene.remove(c.mesh); c.mesh.geometry.dispose(); }
   cores = [];
   if (blockMesh) { scene.remove(blockMesh); blockMesh.dispose(); blockMesh = null; }
   blocks = [];
+  handleIdx = new Map();
   destroyed = 0;
 }
 
@@ -278,6 +309,7 @@ function rebuild() {
 
   origPos = new Float32Array(layout.pts.length * 3);
   counted = new Uint8Array(layout.pts.length);
+  handleIdx = new Map();
 
   const col = new THREE.Color();
   layout.pts.forEach((pt, i) => {
@@ -289,7 +321,8 @@ function rebuild() {
     origPos[i * 3] = pt.x; origPos[i * 3 + 1] = pt.y; origPos[i * 3 + 2] = pt.z;
     blockColor(col);
     blockMesh.setColorAt(i, col);
-    blocks.push({ h, i, dirty: true });
+    blocks.push({ i });
+    handleIdx.set(h.handle, i);
   });
   if (blockMesh.instanceColor) blockMesh.instanceColor.needsUpdate = true;
   scene.add(blockMesh);
@@ -300,6 +333,7 @@ function rebuild() {
   built = true;
   $('btnFire').disabled = false;
   setCrosshair(true);
+  resetCrosshair();
 
   toast(`«${SHAPE_META[params.shape]}» из ${BLOCK_MATS[params.bMat].label.toLowerCase()}: ${layout.pts.length} бл · ${layout.layers} сл`);
   if (params.blocks > 3000) toast(`${params.blocks} блоков: в разгар обвала возможны подтормаживания`, 3500);
@@ -326,9 +360,20 @@ function frameTower() {
 }
 
 /* ================= прицел перекрестием ================= */
-// точка, куда смотрит перекрестие: башня → земля → горизонт
+// перекрестие можно тащить пальцем: aim-драг не вращает камеру,
+// обычный драг вне перекрестия — вращает (OrbitControls)
+function updateCrosshairPos() {
+  const el = $('crosshair');
+  el.style.left = (crossFx * window.innerWidth) + 'px';
+  el.style.top = (crossFy * window.innerHeight) + 'px';
+}
+
+function resetCrosshair() { crossFx = 0.5; crossFy = 0.5; updateCrosshairPos(); }
+
+// точка прицеливания: луч из камеры ПОД перекрестием → башня → земля → горизонт
 function aimTarget() {
-  _ray.setFromCamera(_ZERO2, camera);
+  _cross2.set(crossFx * 2 - 1, -(crossFy * 2 - 1));
+  _ray.setFromCamera(_cross2, camera);
   if (blockMesh) {
     const hits = _ray.intersectObject(blockMesh, false);
     if (hits.length) return hits[0].point.clone();
@@ -376,7 +421,7 @@ function fire() {
 }
 
 /* ================= звук (WebAudio, полностью процедурный) ================= */
-let AC = null, rumbleGain = null, noiseBuf = null, lastThud = 0;
+let AC = null, rumbleGain = null, noiseBuf = null, lastThud = 0, silenceT = 0;
 
 function sfxInit() {
   if (!params.sound) return;
@@ -443,14 +488,27 @@ function sfxShot() { playTone(95, 0.3, 0.5); playNoise(0.22, 500, 0.4); }
 function sfxBoom() { playTone(52, 0.7, 0.9); playNoise(0.55, 320, 0.7); }
 function sfxThud(v) { playNoise(0.09, 600 + Math.random() * 900, Math.min(0.22, v)); }
 
-function sfxUpdate() {
-  if (!AC || !params.sound) return;
-  // громкость грохота — от доли блоков в движении
-  const level = Math.min(0.22, (awakeBlocks / Math.max(200, blocks.length)) * 0.4);
-  rumbleGain.gain.value += (level - rumbleGain.gain.value) * 0.06;
-  // редкие стуки по выборочным блокам
+function sfxUpdate(dt) {
+  if (!AC) return;
+  if (!params.sound) { rumbleGain.gain.value = 0; return; }
+  // громкость грохота — от доли блоков в движении; быстрое затухание при тишине
+  const level = awakeBlocks > 0
+    ? Math.min(0.22, (awakeBlocks / Math.max(200, blocks.length)) * 0.4)
+    : 0;
+  const k = level > rumbleGain.gain.value ? 0.12 : 0.35; // атака мягче, спад резче
+  rumbleGain.gain.value += (level - rumbleGain.gain.value) * k;
+  if (rumbleGain.gain.value < 0.001) rumbleGain.gain.value = 0;
+  // полная тишина: приостанавливаем AudioContext (ноль нагрузки и гарантированный молчание)
+  if (level === 0 && rumbleGain.gain.value === 0) {
+    silenceT += dt;
+    if (silenceT > 2 && AC.state === 'running') AC.suspend().catch(() => {});
+  } else {
+    silenceT = 0;
+    if (AC.state === 'suspended') AC.resume().catch(() => {});
+  }
+  // редкие стуки по выборочным движущимся блокам
   const now = performance.now();
-  if (awakeBlocks > 0 && now - lastThud > 90 && Math.random() < Math.min(0.2, awakeBlocks / 1200)) {
+  if (awakeBlocks > 0 && now - lastThud > 150 && Math.random() < Math.min(0.12, awakeBlocks / 1500)) {
     lastThud = now;
     const b = blocks[(Math.random() * blocks.length) | 0];
     try {
@@ -464,46 +522,50 @@ function sfxUpdate() {
 }
 
 /* ================= синхронизация физика -> графика ================= */
+// обходим только АКТИВНЫЕ тела (Rapier сам знает, кто движется): O(движущиеся) вместо O(все блоки)
 function syncBlocks() {
   let awake = 0, updated = false;
-  for (const b of blocks) {
-    const sleeping = engine.isSleeping(b.h);
-    if (!sleeping || b.dirty) {
-      const t = engine.copyTransform(b.h);
-      _P.set(t.p.x, t.p.y, t.p.z);
-      _Q.set(t.q.x, t.q.y, t.q.z, t.q.w);
-      _M.compose(_P, _Q, _S);
-      blockMesh.setMatrixAt(b.i, _M);
-      // учёт разрушения: блок ушёл от исходного места дальше 1.5 м
-      if (counted && !counted[b.i]) {
-        const o = b.i * 3;
-        const dx = _P.x - origPos[o], dy = _P.y - origPos[o + 1], dz = _P.z - origPos[o + 2];
-        if (dx * dx + dy * dy + dz * dz > 2.25) { counted[b.i] = 1; destroyed++; }
-      }
-      b.dirty = sleeping;
-      updated = true;
-      if (!sleeping) awake++;
+  engine.forActive((handle, p, q) => {
+    const i = handleIdx.get(handle);
+    if (i === undefined) return;
+    _P.set(p.x, p.y, p.z);
+    _Q.set(q.x, q.y, q.z, q.w);
+    _M.compose(_P, _Q, _S);
+    blockMesh.setMatrixAt(i, _M);
+    if (counted && !counted[i]) {
+      const o = i * 3;
+      const dx = p.x - origPos[o], dy = p.y - origPos[o + 1], dz = p.z - origPos[o + 2];
+      if (dx * dx + dy * dy + dz * dz > 2.25) { counted[i] = 1; destroyed++; }
     }
-  }
+    awake++;
+    updated = true;
+  });
   if (updated) blockMesh.instanceMatrix.needsUpdate = true;
   awakeBlocks = awake;
 }
 
-function syncCores() {
+function syncCores(dt) {
   for (const c of cores) {
     const t = engine.copyTransform(c.h);
     c.mesh.position.set(t.p.x, t.p.y, t.p.z);
     c.mesh.quaternion.set(t.q.x, t.q.y, t.q.z, t.q.w);
+    const v = engine.getVel(c.h);
+    const sp = Math.hypot(v.x, v.y, v.z);
     // «бум» первого удара ядра о что-то твёрдое
     if (!c.boom) {
-      const v = engine.getVel(c.h);
-      const sp = Math.hypot(v.x, v.y, v.z);
       const near = Math.hypot(t.p.x, t.p.z) < towerExtent + 4 && t.p.y < towerH + 3;
       if (sp < c.v0 * 0.65 && near) {
         c.boom = true;
         sfxBoom();
         shake = Math.max(shake, 0.75);
       }
+    }
+    // докатившееся ядро засыпает: без этого оно катится вечно и держит мир активным
+    if (!engine.isSleeping(c.h)) {
+      if (sp < 1.2 && t.p.y < params.coreR + 0.6) {
+        c.slowT = (c.slowT || 0) + dt;
+        if (c.slowT > 1.2) { engine.sleepBody(c.h); c.slowT = 0; }
+      } else c.slowT = 0;
     }
   }
 }
@@ -546,8 +608,8 @@ function animate() {
     try {
       engine.step(dt * ts, 1 / 60, 3);
       syncBlocks();
-      syncCores();
-      sfxUpdate();
+      syncCores(dt);
+      sfxUpdate(dt);
     } catch (e) { /* ошибка физики не должна останавливать рендер */ }
     stepMs += (performance.now() - t0 - stepMs) * 0.08;
   }
@@ -586,6 +648,7 @@ function resize() {
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
+  updateCrosshairPos();
 }
 window.addEventListener('resize', resize);
 window.addEventListener('orientationchange', () => setTimeout(resize, 250));
@@ -698,5 +761,7 @@ resize();
 syncUI();
 updateStats();
 setCrosshair(false);
+updateCrosshairPos();
+aimPointers();
 animate();
 initEngine();
