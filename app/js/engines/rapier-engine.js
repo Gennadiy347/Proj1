@@ -21,6 +21,11 @@ export default async function createRapierEngine() {
       world.integrationParameters.numSolverIterations = 12;
     },
 
+    // сторож: при слишком дорогих шагах солвер можно облегчить на лету
+    setSolver(iters) {
+      if (world) world.integrationParameters.numSolverIterations = iters;
+    },
+
     addGround(x, y, z, hx, hy, hz) {
       const rb = world.createRigidBody(R.RigidBodyDesc.fixed().setTranslation(x, y, z));
       world.createCollider(

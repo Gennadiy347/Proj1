@@ -10,10 +10,14 @@ function on(id, ev, fn) {
   if (el) el.addEventListener(ev, fn);
   else console.warn('[tower] нет элемента #' + id + ' — пропускаю обработчик');
 }
-const APP_VERSION = 'v1.6.0';
+const APP_VERSION = 'v1.6.1';
 
 /* ================= параметры ================= */
-const BLOCKS_MAX = 5000;
+// iPhone/iPad физически не могут «переварить» оседание 5000 тел (минуты на шагах
+// солвера) — поэтому на мобильных потолок 1500 (сон за ~3 c), на десктопе 5000
+const IS_MOBILE = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent)
+  || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.platform));
+const BLOCKS_MAX = IS_MOBILE ? 1500 : 5000;
 const params = { blocks: 800, coreR: 0.5, speed: 40, shape: 'ring', bMat: 'stone', cMat: 'iron', proj: 'normal', sound: true };
 try { Object.assign(params, JSON.parse(localStorage.getItem('towerParams') || '{}')); } catch (e) { /* по умолчанию */ }
 
@@ -144,6 +148,7 @@ let awakeBlocks = 0;
 let stepMs = 0;
 let shake = 0;
 let switching = false;        // идёт загрузка физического движка
+let solverEased = false;      // сторож уже облегчал солвер
 
 // счёт разрушений
 let origPos = null;           // исходные позиции блоков
@@ -357,8 +362,12 @@ function rebuild() {
   setCrosshair(true);
   resetCrosshair();
 
-  toast(`«${SHAPE_META[params.shape]}» из ${BLOCK_MATS[params.bMat].label.toLowerCase()}: ${layout.pts.length} бл · ${layout.layers} сл`);
-  if (params.blocks > 3000) toast(`${params.blocks} блоков: в разгар обвала возможны подтормаживания`, 3500);
+  toast(`«${SHAPE_META[params.shape]}» из ${BLOCK_MATS[params.bMat].label.toLowerCase()}: ${layout.pts.length} бл · ${layout.layers} сл`, 2000);
+  if (IS_MOBILE) {
+    toast('Башня устаканивается (2-4 c) — затем 60 FPS', 2600);
+  } else if (params.blocks > 3000) {
+    toast(`${params.blocks} блоков: оседание ~20-30 c, затем 60 FPS`, 3500);
+  }
 }
 
 function frameTower() {
@@ -677,7 +686,8 @@ let fpsFrames = 0, fpsTime = 0, fpsVal = 0;
 
 function animate() {
   requestAnimationFrame(animate);
-  const dt = Math.min(clock.getDelta(), 0.05);
+  const rawDt = clock.getDelta();
+  const dt = Math.min(rawDt, 0.05);
 
   if (engine && built) {
     const t0 = performance.now();
@@ -693,6 +703,14 @@ function animate() {
       sfxUpdate(dt);
     } catch (e) { /* ошибка физики не должна останавливать рендер */ }
     stepMs += (performance.now() - t0 - stepMs) * 0.08;
+    // сторож: шаг дороже 1.2 c (слабое устройство) — облегчаем солвер,
+    // оседание идёт дольше, но приложение не «замерзает»
+    const lastStepMs = performance.now() - t0;
+    if (lastStepMs > 1200 && !solverEased) {
+      solverEased = true;
+      engine.setSolver(8);
+      toast('Облегчаю физику под это устройство…', 3000);
+    }
     // тени пересчитываются только когда сцена живая; в покое — заморожены (экономия GPU)
     renderer.shadowMap.needsUpdate = awakeBlocks > 0 || coresMoving;
   }
@@ -709,7 +727,7 @@ function animate() {
 
   renderer.render(scene, camera);
 
-  fpsFrames++; fpsTime += dt;
+  fpsFrames++; fpsTime += rawDt;
   if (fpsTime >= 0.5) {
     fpsVal = Math.round(fpsFrames / fpsTime);
     fpsFrames = 0; fpsTime = 0;
@@ -741,6 +759,8 @@ canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 function syncUI() {
   const set = (id, val) => { const el = $(id); if (el) el.value = val; };
   const put = (id, text) => { const el = $(id); if (el) el.textContent = text; };
+  const rb = $('rBlocks');
+  if (rb) rb.max = String(BLOCKS_MAX); // потолок зависит от устройства
   set('rBlocks', params.blocks); put('vBlocks', params.blocks + ' бл.');
   set('rCore', params.coreR);    put('vCore', params.coreR.toFixed(1) + ' м');
   set('rSpeed', params.speed);   put('vSpeed', params.speed + ' м/с');
