@@ -3,7 +3,14 @@ import { OrbitControls } from '../lib/OrbitControls.js';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-const APP_VERSION = 'v1.5.0';
+// защищённая обвязка UI: если элемента нет (смешанный кэш версий) — не падаем,
+// а пропускаем. Чёрный экран из-за "старый JS + новый HTML" больше невозможен.
+function on(id, ev, fn) {
+  const el = $(id);
+  if (el) el.addEventListener(ev, fn);
+  else console.warn('[tower] нет элемента #' + id + ' — пропускаю обработчик');
+}
+const APP_VERSION = 'v1.5.2';
 
 /* ================= параметры ================= */
 const BLOCKS_MAX = 5000;
@@ -747,11 +754,11 @@ function syncUI() {
   $('optSound').classList.toggle('active', params.sound);
 }
 
-$('rBlocks').addEventListener('input', (e) => { params.blocks = +e.target.value; $('vBlocks').textContent = params.blocks + ' бл.'; saveParams(); });
-$('rCore').addEventListener('input', (e) => { params.coreR = +e.target.value; $('vCore').textContent = params.coreR.toFixed(1) + ' м'; saveParams(); });
-$('rSpeed').addEventListener('input', (e) => { params.speed = +e.target.value; $('vSpeed').textContent = params.speed + ' м/с'; saveParams(); });
+on('rBlocks', 'input', (e) => { params.blocks = +e.target.value; $('vBlocks').textContent = params.blocks + ' бл.'; saveParams(); });
+on('rCore', 'input', (e) => { params.coreR = +e.target.value; $('vCore').textContent = params.coreR.toFixed(1) + ' м'; saveParams(); });
+on('rSpeed', 'input', (e) => { params.speed = +e.target.value; $('vSpeed').textContent = params.speed + ' м/с'; saveParams(); });
 
-$('shapes').addEventListener('click', (e) => {
+on('shapes', 'click', (e) => {
   const btn = e.target.closest('.shp');
   if (!btn || btn.dataset.shape === params.shape) return;
   params.shape = btn.dataset.shape;
@@ -759,7 +766,7 @@ $('shapes').addEventListener('click', (e) => {
   syncUI();
 });
 
-$('bmats').addEventListener('click', (e) => {
+on('bmats', 'click', (e) => {
   const btn = e.target.closest('.shp');
   if (!btn || btn.dataset.bmat === params.bMat) return;
   params.bMat = btn.dataset.bmat;
@@ -767,7 +774,7 @@ $('bmats').addEventListener('click', (e) => {
   syncUI();
 });
 
-$('cmats').addEventListener('click', (e) => {
+on('cmats', 'click', (e) => {
   const btn = e.target.closest('.shp');
   if (!btn || btn.dataset.cmat === params.cMat) return;
   params.cMat = btn.dataset.cmat;
@@ -775,14 +782,22 @@ $('cmats').addEventListener('click', (e) => {
   syncUI();
 });
 
-$('optSound').addEventListener('click', () => {
+on('projs', 'click', (e) => {
+  const btn = e.target.closest('.shp');
+  if (!btn || btn.dataset.p === params.proj) return;
+  params.proj = btn.dataset.p;
+  saveParams();
+  syncUI();
+});
+
+on('optSound', 'click', () => {
   params.sound = !params.sound;
   saveParams();
   if (params.sound) sfxInit();
   syncUI();
 });
 
-$('btnBuild').addEventListener('click', async () => {
+on('btnBuild', 'click', async () => {
   if (!engine) { initEngine(); return; }
   $('panel').classList.add('hidden');
   setLoading(true, 'Построение башни…');
@@ -799,10 +814,10 @@ $('btnBuild').addEventListener('click', async () => {
   }
 });
 
-$('btnGear').addEventListener('click', () => $('panel').classList.toggle('hidden'));
-$('panelClose').addEventListener('click', () => $('panel').classList.add('hidden'));
+on('btnGear', 'click', () => $('panel').classList.toggle('hidden'));
+on('panelClose', 'click', () => $('panel').classList.add('hidden'));
 
-$('btnFire').addEventListener('click', fire);
+on('btnFire', 'click', fire);
 window.addEventListener('keydown', (e) => {
   if (e.code === 'Space' && !e.repeat) { e.preventDefault(); fire(); }
 });
@@ -854,3 +869,5 @@ updateCrosshairPos();
 aimPointers();
 animate();
 initEngine();
+window.__towerBooted = true; // watchdog в index.html видит: приложение ожило
+try { sessionStorage.removeItem('twBootFix'); } catch (e) { /* ignore */ }
