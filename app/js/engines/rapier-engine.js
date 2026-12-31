@@ -5,7 +5,6 @@ export default async function createRapierEngine() {
   await R.init(); // распаковка встроенного wasm
 
   let world = null;
-  const rbMap = new Map(); // handle -> rigidbody (для explode)
   const OUT = { p: { x: 0, y: 0, z: 0 }, q: { x: 0, y: 0, z: 0, w: 1 } };
 
   const api = {
@@ -18,6 +17,8 @@ export default async function createRapierEngine() {
     createWorld() {
       world = new R.World({ x: 0, y: -9.81, z: 0 });
       world.timestep = 1 / 60;
+      // жёсткий солвер: высокие стопки иначе «ползут» микродрожью и никогда не спят
+      world.integrationParameters.numSolverIterations = 12;
     },
 
     addGround(x, y, z, hx, hy, hz) {
@@ -27,24 +28,6 @@ export default async function createRapierEngine() {
         rb
       );
       return rb;
-    },
-
-    // 💥 радиальный импульс всем динамическим телам в радиусе (для взрывного снаряда)
-    explode(x, y, z, radius, power) {
-      if (!world) return;
-      const r2 = radius * radius;
-      rbMap.forEach((rb) => {
-        const p = rb.translation();
-        const dx = p.x - x, dy = p.y - y, dz = p.z - z;
-        const d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 > r2) return;
-        const d = Math.sqrt(d2) || 1e-6;
-        const imp = power * (1 - d / radius);
-        rb.applyImpulse(
-          { x: (dx / d) * imp, y: (dy / d) * imp + imp * 0.35, z: (dz / d) * imp },
-          true
-        );
-      });
     },
 
     addBox(x, y, z, half, density, friction = 0.55) {
@@ -61,7 +44,6 @@ export default async function createRapierEngine() {
           .setRestitution(0.05),
         rb
       );
-      rbMap.set(rb.handle, rb);
       return rb;
     },
 
@@ -80,7 +62,6 @@ export default async function createRapierEngine() {
           .setRestitution(0.05),
         rb
       );
-      rbMap.set(rb.handle, rb);
       return rb;
     },
 
@@ -89,10 +70,7 @@ export default async function createRapierEngine() {
       h.setLinvel({ x: vx, y: vy, z: vz }, true);
     },
 
-    remove(h) {
-      if (world) world.removeRigidBody(h);
-      rbMap.delete(h.handle);
-    },
+    remove(h) { if (world) world.removeRigidBody(h); },
 
     step(dt, fixed, maxSub) {
       if (!world) return;
@@ -114,7 +92,9 @@ export default async function createRapierEngine() {
 
     sleepBody(h) { h.sleep(); },
 
-    // обход ТОЛЬКО активных (не спящих) тел: O(активные), а не O(все)
+    wakeBody(h) { h.wakeUp(); },
+
+    // обход ТОЛЬКО активных (не спящих) тел: O(движущиеся), а не O(все)
     // cb(handle, p, q, body) — p/q переиспользуются rapier, читать сразу внутри cb
     forActive(cb) {
       world.forEachActiveRigidBody((b) => cb(b.handle, b.translation(), b.rotation(), b));
@@ -130,7 +110,6 @@ export default async function createRapierEngine() {
 
     destroyWorld() {
       if (world) { world.free(); world = null; }
-      rbMap.clear();
     },
   };
 
