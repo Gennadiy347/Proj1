@@ -1,6 +1,6 @@
 // Service Worker: офлайн-кэш для PWA «Башня и ядро»
 // Оболочка пре-кэшируется, тяжёлые WASM-движки кэшируются при первом использовании.
-const VERSION = 'tower-v1.5.1';
+const VERSION = 'tower-v1.5.2';
 const SHELL_CACHE = VERSION + '-shell';
 const RUNTIME_CACHE = VERSION + '-runtime';
 
@@ -46,16 +46,12 @@ self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
 
-  // навигация: сеть прежде всего, кэш как офлайн-фолбэк
+  // навигация: сеть прежде всего, кэш только как офлайн-фолбэк.
+  // ВАЖНО: свежий HTML НЕ складываем в кэш текущей версии — раньше это
+  // создавало «отравленные» комбинации (новый HTML + старый JS) = чёрный экран
   if (req.mode === 'navigate') {
     event.respondWith(
-      fetch(req)
-        .then((res) => {
-          const copy = res.clone();
-          caches.open(SHELL_CACHE).then((c) => c.put('./index.html', copy));
-          return res;
-        })
-        .catch(() => caches.match('./index.html'))
+      fetch(req).catch(() => caches.match('./index.html'))
     );
     return;
   }

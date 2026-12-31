@@ -112,12 +112,31 @@
 </script>
 <script type="module" src="./js/main.js"></script>
 <script>
+window.__towerBooted = false;
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', function () {
     // updateViaCache:'none' — сам sw.js всегда проверяется по сети, не из HTTP-кэша
     navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).catch(function () {});
   });
 }
+// Спасатель от «смешанного кэша» (чёрный экран): если main.js не загрузился/упал
+// и приложение не ожило за 7 секунд — одна тихая перезагрузка (за ней уже стоит
+// актуальный Service Worker). Если и это не помогло — сообщение вместо темноты.
+setTimeout(function () {
+  if (window.__towerBooted) return;
+  var toast = document.getElementById('toast');
+  try {
+    if (sessionStorage.getItem('twBootFix') !== '1') {
+      sessionStorage.setItem('twBootFix', '1');
+      location.reload();
+      return;
+    }
+  } catch (e) { /* приватный режим — просто покажем сообщение */ }
+  if (toast) {
+    toast.textContent = 'Кэш смешался: полностью закройте приложение и откройте снова';
+    toast.classList.remove('hidden');
+  }
+}, 7000);
 </script>
 </body>
 </html>
