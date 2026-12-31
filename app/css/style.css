@@ -148,13 +148,14 @@ input[type="range"]::-moz-range-thumb {
   background: linear-gradient(180deg, #ffd76e, var(--accent));
 }
 
-/* tower shapes */
+/* chip-кнопки: формы башни, материалы (c3/c4 — число колонок) */
 .shapes {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 6px;
   margin: 8px 0 4px;
 }
+.shapes.c3 { grid-template-columns: repeat(3, 1fr); }
 .shp {
   border: 1px solid rgba(255,255,255,0.14);
   background: rgba(255,255,255,0.05);
@@ -170,28 +171,68 @@ input[type="range"]::-moz-range-thumb {
   background: rgba(255, 90, 60, 0.16);
 }
 
-/* shot modes */
-.shot-modes {
+/* тумблеры звука/слоу-мо */
+.opts {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
   gap: 8px;
-  margin: 8px 0 4px;
+  margin: 10px 0 4px;
 }
-.sm {
+.opt {
   border: 1px solid rgba(255,255,255,0.14);
   background: rgba(255,255,255,0.05);
-  color: var(--text);
+  color: var(--muted);
   border-radius: 11px;
   padding: 10px;
   font-size: 13.5px;
   font-weight: 700;
   cursor: pointer;
 }
-.sm.active {
+.opt.active {
   border-color: var(--accent);
   background: rgba(255, 90, 60, 0.16);
+  color: var(--text);
 }
-.az-row.hidden { display: none; }
+
+/* перекрестие прицела — центр экрана */
+#crosshair {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 58px;
+  height: 58px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 15;
+  opacity: 0.9;
+}
+#crosshair.hidden { display: none; }
+#crosshair i {
+  position: absolute;
+  background: var(--accent2);
+  box-shadow: 0 0 4px rgba(0,0,0,0.5);
+}
+#crosshair .t { left: 50%; top: 0;    width: 2px; height: 13px; margin-left: -1px; }
+#crosshair .b { left: 50%; bottom: 0; width: 2px; height: 13px; margin-left: -1px; }
+#crosshair .l { left: 0;  top: 50%;   height: 2px; width: 13px; margin-top: -1px; }
+#crosshair .r { right: 0; top: 50%;   height: 2px; width: 13px; margin-top: -1px; }
+#crosshair .c {
+  left: 50%; top: 50%;
+  width: 34px; height: 34px;
+  transform: translate(-50%, -50%);
+  background: transparent;
+  border: 1.5px solid rgba(255, 176, 60, 0.65);
+  border-radius: 50%;
+}
+#crosshair .c::after {
+  content: '';
+  position: absolute;
+  left: 50%; top: 50%;
+  width: 3px; height: 3px;
+  margin: -1.5px 0 0 -1.5px;
+  background: #fff;
+  border-radius: 50%;
+}
 
 .build {
   width: 100%;

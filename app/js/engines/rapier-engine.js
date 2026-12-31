@@ -28,7 +28,7 @@ export default async function createRapierEngine() {
       return rb;
     },
 
-    addBox(x, y, z, half, density) {
+    addBox(x, y, z, half, density, friction = 0.55) {
       const rb = world.createRigidBody(
         R.RigidBodyDesc.dynamic()
           .setTranslation(x, y, z)
@@ -38,7 +38,7 @@ export default async function createRapierEngine() {
       world.createCollider(
         R.ColliderDesc.cuboid(half, half, half)
           .setDensity(density)
-          .setFriction(0.55)
+          .setFriction(friction)
           .setRestitution(0.05),
         rb
       );
@@ -82,6 +82,8 @@ export default async function createRapierEngine() {
     },
 
     isSleeping(h) { return h.isSleeping(); },
+
+    getVel(h) { return h.linvel(); },
 
     copyTransform(h) {
       const p = h.translation();
