@@ -1,6 +1,6 @@
 // Service Worker: офлайн-кэш для PWA «Башня и ядро»
 // Оболочка пре-кэшируется, тяжёлые WASM-движки кэшируются при первом использовании.
-const VERSION = 'tower-v1.4.1';
+const VERSION = 'tower-v1.5.0';
 const SHELL_CACHE = VERSION + '-shell';
 const RUNTIME_CACHE = VERSION + '-runtime';
 
@@ -34,6 +34,12 @@ self.addEventListener('activate', (event) => {
       ))
       .then(() => self.clients.claim())
   );
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'GET_VERSION') {
+    event.source.postMessage({ type: 'VERSION', version: VERSION });
+  }
 });
 
 self.addEventListener('fetch', (event) => {

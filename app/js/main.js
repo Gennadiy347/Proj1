@@ -3,11 +3,11 @@ import { OrbitControls } from '../lib/OrbitControls.js';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-const APP_VERSION = 'v1.4.0';
+const APP_VERSION = 'v1.5.0';
 
 /* ================= параметры ================= */
 const BLOCKS_MAX = 5000;
-const params = { blocks: 800, coreR: 0.5, speed: 40, shape: 'ring', bMat: 'stone', cMat: 'iron', sound: true, slowmo: true };
+const params = { blocks: 800, coreR: 0.5, speed: 40, shape: 'ring', bMat: 'stone', cMat: 'iron', proj: 'normal', sound: true };
 try { Object.assign(params, JSON.parse(localStorage.getItem('towerParams') || '{}')); } catch (e) { /* по умолчанию */ }
 
 const SHAPE_META = {
@@ -34,8 +34,8 @@ const CORE_MATS = {
 if (!SHAPE_META[params.shape]) params.shape = 'ring';
 if (!BLOCK_MATS[params.bMat]) params.bMat = 'stone';
 if (!CORE_MATS[params.cMat]) params.cMat = 'iron';
+if (!['normal', 'boom', 'shotgun', 'giant'].includes(params.proj)) params.proj = 'normal';
 params.sound = params.sound !== false;
-params.slowmo = params.slowmo !== false;
 if (!Number.isFinite(params.blocks)) params.blocks = 800;
 params.blocks = clamp(Math.round(params.blocks / 100) * 100, 100, BLOCKS_MAX);
 if (!Number.isFinite(params.coreR) || params.coreR < 0.3 || params.coreR > 1.5) params.coreR = 0.5;
@@ -136,12 +136,13 @@ let awakeBlocks = 0;
 let stepMs = 0;
 let shake = 0;
 let switching = false;        // идёт загрузка физического движка
-let slowmoT = 0;              // остаток слоу-мо, сек
 
 // счёт разрушений
 let origPos = null;           // исходные позиции блоков
 let counted = null;           // 1 — блок уже учтён
 let destroyed = 0;
+let goldSet = new Set();      // индексы золотых блоков-призов
+let goldCount = 0;
 
 // перекрестие: доля экрана 0..1 (можно тянуть пальцем)
 let crossFx = 0.5, crossFy = 0.5;
@@ -283,10 +284,14 @@ function aimPointers() {
 function clearSceneObjects() {
   for (const c of cores) { engine && engine.remove(c.h); scene.remove(c.mesh); c.mesh.geometry.dispose(); }
   cores = [];
+  for (const f of fxList) { scene.remove(f.mesh); f.mesh.material.dispose(); }
+  fxList.length = 0;
   if (blockMesh) { scene.remove(blockMesh); blockMesh.dispose(); blockMesh = null; }
   blocks = [];
   handleIdx = new Map();
   destroyed = 0;
+  goldSet = new Set();
+  goldCount = 0;
 }
 
 function blockColor(col) {
@@ -315,6 +320,11 @@ function rebuild() {
   counted = new Uint8Array(layout.pts.length);
   handleIdx = new Map();
 
+  // золотые блоки-призы: ~4% кладки (мин. 2 шт) — ищи и разбивай
+  goldSet = new Set();
+  const goldTarget = Math.max(2, Math.round(layout.pts.length * 0.04));
+  while (goldSet.size < goldTarget) goldSet.add((Math.random() * layout.pts.length) | 0);
+
   const col = new THREE.Color();
   layout.pts.forEach((pt, i) => {
     const h = engine.addBox(pt.x, pt.y, pt.z, 0.5, bm.density, bm.friction);
@@ -323,7 +333,8 @@ function rebuild() {
     _M.compose(_P, _Q, _S);
     blockMesh.setMatrixAt(i, _M);
     origPos[i * 3] = pt.x; origPos[i * 3 + 1] = pt.y; origPos[i * 3 + 2] = pt.z;
-    blockColor(col);
+    if (goldSet.has(i)) col.setHSL(0.13, 0.95, 0.55);
+    else blockColor(col);
     blockMesh.setColorAt(i, col);
     blocks.push({ i });
     handleIdx.set(h.handle, i);
@@ -390,38 +401,77 @@ function aimTarget() {
   return camera.position.clone().addScaledVector(dir, 80);
 }
 
-function fire() {
-  if (!built || !engine) return;
-  const target = aimTarget();
-  const dir = target.clone().sub(camera.position);
-  const dist = dir.length();
-  dir.normalize();
+// спавн одного снаряда и вспышка взрыва
+const fxGeo = new THREE.SphereGeometry(1, 20, 14);
+const fxList = []; // { mesh, t, r0 }
 
-  const spawn = camera.position.clone().addScaledVector(dir, Math.min(2.5, dist * 0.5));
-  spawn.y = Math.max(spawn.y, params.coreR + 0.05);
+function spawnFx(x, y, z, r0) {
+  const mesh = new THREE.Mesh(fxGeo, new THREE.MeshBasicMaterial({
+    color: 0xffa040, transparent: true, opacity: 0.75, depthWrite: false,
+  }));
+  mesh.position.set(x, y, z);
+  mesh.scale.setScalar(r0);
+  scene.add(mesh);
+  fxList.push({ mesh, t: 0, r0 });
+}
+
+function makeCore(r, mass, speed, dir, explosive) {
+  const spawn = camera.position.clone().addScaledVector(dir, Math.min(2.5, 3 + towerExtent));
+  spawn.y = Math.max(spawn.y, r + 0.05);
 
   const cm = CORE_MATS[params.cMat];
-  const mass = cm.density * (4 / 3) * Math.PI * params.coreR * params.coreR * params.coreR;
-  const h = engine.addSphere(spawn.x, spawn.y, spawn.z, params.coreR, mass);
-  engine.launch(h, dir.x * params.speed, dir.y * params.speed, dir.z * params.speed);
+  const h = engine.addSphere(spawn.x, spawn.y, spawn.z, r, mass);
+  engine.launch(h, dir.x * speed, dir.y * speed, dir.z * speed);
 
-  const mesh = new THREE.Mesh(new THREE.SphereGeometry(params.coreR, 36, 24), getCoreMat(params.cMat));
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(r, 36, 24), getCoreMat(params.cMat));
   mesh.castShadow = true;
   mesh.position.copy(spawn);
   scene.add(mesh);
-  cores.push({ h, mesh, v0: params.speed, boom: false });
+  const c = { h, mesh, v0: speed, boom: false, explosive, r };
+  c.radius = r * 6 + 1;                                 // радиус взрыва
+  c.power = 16000 * (r / 0.5) * (0.5 + 0.5 * cm.density / 7800); // сила взрыва от массы
+  cores.push(c);
 
-  if (cores.length > 6) {
+  if (cores.length > 14) {
     const old = cores.shift();
     engine.remove(old.h);
     scene.remove(old.mesh);
     old.mesh.geometry.dispose();
   }
+}
 
-  if (params.slowmo) slowmoT = 2.6;
+function fire() {
+  if (!built || !engine) return;
+  const cm = CORE_MATS[params.cMat];
+  const target = aimTarget();
+  const dir0 = target.clone().sub(camera.position);
+  dir0.normalize();
+
+  if (params.proj === 'shotgun') {
+    // пучок из 8 мелких ядер с разбросом
+    const r = Math.max(0.14, params.coreR * 0.42);
+    const up = new THREE.Vector3(0, 1, 0);
+    const u = new THREE.Vector3().crossVectors(dir0, up).normalize();
+    const v = new THREE.Vector3().crossVectors(dir0, u).normalize();
+    for (let k = 0; k < 8; k++) {
+      const dir = dir0.clone()
+        .addScaledVector(u, (Math.random() - 0.5) * 0.16)
+        .addScaledVector(v, (Math.random() - 0.5) * 0.16)
+        .normalize();
+      const sp = params.speed * (0.92 + Math.random() * 0.16);
+      makeCore(r, cm.density * (4 / 3) * Math.PI * r * r * r, sp, dir, false);
+    }
+  } else if (params.proj === 'giant') {
+    const r = Math.min(2.4, params.coreR * 1.7);
+    makeCore(r, cm.density * (4 / 3) * Math.PI * r * r * r, params.speed, dir0, false);
+  } else {
+    makeCore(params.coreR, cm.density * (4 / 3) * Math.PI * params.coreR * params.coreR * params.coreR,
+      params.speed, dir0, params.proj === 'boom');
+  }
+
   sfxInit();
   sfxShot();
-  shake = 0.55;
+  shake = params.proj === 'giant' ? 0.9 : 0.55;
 }
 
 /* ================= звук (WebAudio, полностью процедурный) ================= */
@@ -490,6 +540,8 @@ function playTone(freq, dur, gain) {
 
 function sfxShot() { playTone(95, 0.3, 0.5); playNoise(0.22, 500, 0.4); }
 function sfxBoom() { playTone(52, 0.7, 0.9); playNoise(0.55, 320, 0.7); }
+function sfxExplosion() { playTone(40, 1.0, 1.0); playNoise(0.85, 260, 0.95); playNoise(0.4, 1200, 0.35); }
+function sfxChime() { playTone(880, 0.28, 0.22); setTimeout(() => playTone(1318, 0.4, 0.2), 90); }
 function sfxThud(v) { playNoise(0.09, 600 + Math.random() * 900, Math.min(0.22, v)); }
 
 function sfxUpdate(dt) {
@@ -539,7 +591,11 @@ function syncBlocks() {
     if (counted && !counted[i]) {
       const o = i * 3;
       const dx = p.x - origPos[o], dy = p.y - origPos[o + 1], dz = p.z - origPos[o + 2];
-      if (dx * dx + dy * dy + dz * dz > 2.25) { counted[i] = 1; destroyed++; }
+      if (dx * dx + dy * dy + dz * dz > 2.25) {
+        counted[i] = 1;
+        destroyed++;
+        if (goldSet.has(i)) { goldCount++; sfxChime(); }
+      }
     }
     awake++;
     updated = true;
@@ -549,28 +605,44 @@ function syncBlocks() {
 }
 
 function syncCores(dt) {
+  const gone = [];
   for (const c of cores) {
     const t = engine.copyTransform(c.h);
     c.mesh.position.set(t.p.x, t.p.y, t.p.z);
     c.mesh.quaternion.set(t.q.x, t.q.y, t.q.z, t.q.w);
     const v = engine.getVel(c.h);
     const sp = Math.hypot(v.x, v.y, v.z);
-    // «бум» первого удара ядра о что-то твёрдое
+    // первый контакт с чем-то твёрдым у башни
     if (!c.boom) {
       const near = Math.hypot(t.p.x, t.p.z) < towerExtent + 4 && t.p.y < towerH + 3;
       if (sp < c.v0 * 0.65 && near) {
         c.boom = true;
+        if (c.explosive) {
+          // 💥 взрыв: радиальный импульс всем телам в радиусе
+          engine.explode(t.p.x, t.p.y, t.p.z, c.radius, c.power);
+          spawnFx(t.p.x, t.p.y, t.p.z, Math.max(c.r, 0.4));
+          sfxExplosion();
+          shake = 1.0;
+          gone.push(c);
+          continue;
+        }
         sfxBoom();
         shake = Math.max(shake, 0.75);
       }
     }
     // докатившееся ядро засыпает: без этого оно катится вечно и держит мир активным
     if (!engine.isSleeping(c.h)) {
-      if (sp < 1.2 && t.p.y < params.coreR + 0.6) {
+      if (sp < 1.2 && t.p.y < c.r + 0.6) {
         c.slowT = (c.slowT || 0) + dt;
         if (c.slowT > 1.2) { engine.sleepBody(c.h); c.slowT = 0; }
       } else c.slowT = 0;
     }
+  }
+  for (const c of gone) {
+    engine.remove(c.h);
+    scene.remove(c.mesh);
+    c.mesh.geometry.dispose();
+    cores.splice(cores.indexOf(c), 1);
   }
 }
 
@@ -605,20 +677,30 @@ function animate() {
   const dt = Math.min(clock.getDelta(), 0.05);
 
   if (engine && built) {
-    // слоу-мо после выстрела: физика идёт в 3 раза медленнее, камера — в обычном темпе
-    if (slowmoT > 0) slowmoT = Math.max(0, slowmoT - dt);
-    const ts = slowmoT > 0 ? 0.33 : 1;
     const t0 = performance.now();
     try {
       // адаптивные подшаги: при тяжёлой физике (тысячи тел в обале) снижаем
       // число шагов симуляции, чтобы FPS не проваливался; качество рендера не трогаем
       const maxSub = stepMs > 45 ? 1 : stepMs > 22 ? 2 : 3;
-      engine.step(dt * ts, 1 / 60, maxSub);
+      engine.step(dt, 1 / 60, maxSub);
       syncBlocks();
       syncCores(dt);
       sfxUpdate(dt);
     } catch (e) { /* ошибка физики не должна останавливать рендер */ }
     stepMs += (performance.now() - t0 - stepMs) * 0.08;
+  }
+
+  // вспышки взрывов
+  for (let i = fxList.length - 1; i >= 0; i--) {
+    const f = fxList[i];
+    f.t += dt;
+    f.mesh.scale.setScalar(f.r0 + f.t * 26);
+    f.mesh.material.opacity = Math.max(0, 0.75 - f.t * 1.8);
+    if (f.mesh.material.opacity <= 0) {
+      scene.remove(f.mesh);
+      f.mesh.material.dispose();
+      fxList.splice(i, 1);
+    }
   }
 
   controls.update();
@@ -644,7 +726,7 @@ function animate() {
 function updateStats() {
   const lines = [
     `${APP_VERSION} · ${fpsVal} FPS · Rapier · ${blocks.length} бл`,
-    `в движении: ${awakeBlocks} · физика: ${stepMs.toFixed(1)} мс · 💥 ${destroyed}`,
+    `в движении: ${awakeBlocks} · физика: ${stepMs.toFixed(1)} мс · 💥 ${destroyed} · 🏆 ${goldCount}`,
   ];
   if (stickyErr) lines.push('⚠ ' + stickyErr);
   $('stats').textContent = lines.join('\n');
@@ -672,9 +754,9 @@ function syncUI() {
     b.classList.toggle('active',
       b.dataset.shape === params.shape ||
       b.dataset.bmat === params.bMat ||
-      b.dataset.cmat === params.cMat));
+      b.dataset.cmat === params.cMat ||
+      b.dataset.p === params.proj));
   $('optSound').classList.toggle('active', params.sound);
-  $('optSlowmo').classList.toggle('active', params.slowmo);
 }
 
 $('rBlocks').addEventListener('input', (e) => { params.blocks = +e.target.value; $('vBlocks').textContent = params.blocks + ' бл.'; saveParams(); });
@@ -705,6 +787,14 @@ $('cmats').addEventListener('click', (e) => {
   syncUI();
 });
 
+$('projs').addEventListener('click', (e) => {
+  const btn = e.target.closest('.shp');
+  if (!btn || btn.dataset.p === params.proj) return;
+  params.proj = btn.dataset.p;
+  saveParams();
+  syncUI();
+});
+
 $('optSound').addEventListener('click', () => {
   params.sound = !params.sound;
   saveParams();
@@ -712,10 +802,16 @@ $('optSound').addEventListener('click', () => {
   syncUI();
 });
 
-$('optSlowmo').addEventListener('click', () => {
-  params.slowmo = !params.slowmo;
-  saveParams();
-  syncUI();
+$('btnUpdate').addEventListener('click', async () => {
+  toast('Проверяю обновление…');
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration?.();
+    if (reg) await reg.update();
+  } catch (e) { /* ignore */ }
+  setTimeout(() => {
+    try { sessionStorage.removeItem('towerReloadGuard'); } catch (e) { /* ignore */ }
+    location.reload();
+  }, 1200);
 });
 
 $('btnBuild').addEventListener('click', async () => {
@@ -763,6 +859,49 @@ function setStickyErr(msg) {
   updateStats();
 }
 
+/* ================= самостоятельное обновление ================= */
+// iOS-PWA "спящей" вкладкой не проверяет обновления; вотчдог сравнивает версию
+// страницы и версию Service Worker — если они разошлись, страница перезагружается
+// (один раз на причину за сессию, чтобы не зациклиться)
+const RELOAD_GUARD = 'towerReloadGuard';
+function guardedReload(reason) {
+  try {
+    if (sessionStorage.getItem(RELOAD_GUARD) === reason) {
+      setStickyErr('не удалось обновить кэш — закройте приложение полностью и откройте заново');
+      return false;
+    }
+    sessionStorage.setItem(RELOAD_GUARD, reason);
+    location.reload();
+    return true;
+  } catch (e) { location.reload(); return true; }
+}
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    // новый SW перехватил страницу: перезагрузка, чтобы подхватить новый код
+    guardedReload('cc');
+  });
+  navigator.serviceWorker.addEventListener('message', (ev) => {
+    if (ev.data && ev.data.type === 'VERSION' && ev.data.version !== APP_VERSION) {
+      guardedReload('ver-' + ev.data.version);
+    }
+  });
+}
+
+async function swCheckVersion() {
+  if (!('serviceWorker' in navigator)) return;
+  try {
+    if (!navigator.serviceWorker.controller) return;
+    const ch = new MessageChannel();
+    ch.port1.onmessage = (ev) => {
+      if (ev.data && ev.data.type === 'VERSION' && ev.data.version !== APP_VERSION) {
+        guardedReload('ver-' + ev.data.version);
+      }
+    };
+    navigator.serviceWorker.controller.postMessage({ type: 'GET_VERSION' }, [ch.port2]);
+  } catch (e) { /* ignore */ }
+}
+
 /* ================= старт ================= */
 resize();
 syncUI();
@@ -772,3 +911,4 @@ updateCrosshairPos();
 aimPointers();
 animate();
 initEngine();
+setTimeout(swCheckVersion, 1500);

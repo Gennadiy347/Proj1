@@ -5,6 +5,7 @@ export default async function createRapierEngine() {
   await R.init(); // распаковка встроенного wasm
 
   let world = null;
+  const rbMap = new Map(); // handle -> rigidbody (для explode)
   const OUT = { p: { x: 0, y: 0, z: 0 }, q: { x: 0, y: 0, z: 0, w: 1 } };
 
   const api = {
@@ -28,6 +29,24 @@ export default async function createRapierEngine() {
       return rb;
     },
 
+    // 💥 радиальный импульс всем динамическим телам в радиусе (для взрывного снаряда)
+    explode(x, y, z, radius, power) {
+      if (!world) return;
+      const r2 = radius * radius;
+      rbMap.forEach((rb) => {
+        const p = rb.translation();
+        const dx = p.x - x, dy = p.y - y, dz = p.z - z;
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > r2) return;
+        const d = Math.sqrt(d2) || 1e-6;
+        const imp = power * (1 - d / radius);
+        rb.applyImpulse(
+          { x: (dx / d) * imp, y: (dy / d) * imp + imp * 0.35, z: (dz / d) * imp },
+          true
+        );
+      });
+    },
+
     addBox(x, y, z, half, density, friction = 0.55) {
       const rb = world.createRigidBody(
         R.RigidBodyDesc.dynamic()
@@ -42,6 +61,7 @@ export default async function createRapierEngine() {
           .setRestitution(0.05),
         rb
       );
+      rbMap.set(rb.handle, rb);
       return rb;
     },
 
@@ -60,6 +80,7 @@ export default async function createRapierEngine() {
           .setRestitution(0.05),
         rb
       );
+      rbMap.set(rb.handle, rb);
       return rb;
     },
 
@@ -68,7 +89,10 @@ export default async function createRapierEngine() {
       h.setLinvel({ x: vx, y: vy, z: vz }, true);
     },
 
-    remove(h) { if (world) world.removeRigidBody(h); },
+    remove(h) {
+      if (world) world.removeRigidBody(h);
+      rbMap.delete(h.handle);
+    },
 
     step(dt, fixed, maxSub) {
       if (!world) return;
@@ -106,6 +130,7 @@ export default async function createRapierEngine() {
 
     destroyWorld() {
       if (world) { world.free(); world = null; }
+      rbMap.clear();
     },
   };
 

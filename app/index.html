@@ -78,13 +78,21 @@
     <input id="rSpeed" type="range" min="15" max="80" step="5" value="40" inputmode="none">
   </div>
 
+  <div class="row-label">Тип снаряда</div>
+  <div class="shapes c4" id="projs">
+    <button class="shp" data-p="normal">Обычное</button>
+    <button class="shp" data-p="boom">💥 Взрыв</button>
+    <button class="shp" data-p="shotgun">Дробовик</button>
+    <button class="shp" data-p="giant">Гигант</button>
+  </div>
+
   <div class="opts">
     <button id="optSound" class="opt">🔊 Звук</button>
-    <button id="optSlowmo" class="opt">🎞 Слоу-мо</button>
+    <button id="btnUpdate" class="opt">🔄 Обновление</button>
   </div>
 
   <button id="btnBuild" class="build">🧱&nbsp; Построить башню</button>
-  <p class="note">Куда смотрит перекрестие — туда и летит ядро: целься в основу, вершину или в сторону. Вращай камеру одним пальцем, приближай двумя.</p>
+  <p class="note">Куда смотрит перекрестие — туда и летит ядро (перекрестие можно тащить пальцем). В кладке спрятаны золотые блоки — разбей их ради 🏆!</p>
 </div>
 
 <button id="btnFire" class="fire" disabled><span class="fire-emoji">🔥</span><span class="fire-text">ОГОНЬ</span></button>
