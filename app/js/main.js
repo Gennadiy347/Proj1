@@ -6,14 +6,10 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const APP_VERSION = 'v1.1.1';
 
 /* ================= параметры ================= */
-const params = { blocks: 500, coreR: 0.5, speed: 40, engine: 'rapier', shape: 'ring', shotMode: 'camera', azimuth: 0, aimH: 40 };
+const BLOCKS_MAX = 5000;
+const params = { blocks: 800, coreR: 0.5, speed: 40, shape: 'ring', shotMode: 'camera', azimuth: 0, aimH: 40 };
 try { Object.assign(params, JSON.parse(localStorage.getItem('towerParams') || '{}')); } catch (e) { /* по умолчанию */ }
 
-const ENGINE_META = {
-  rapier: { file: './engines/rapier-engine.js', label: 'Rapier', sub: 'Rust · WASM' },
-  jolt:   { file: './engines/jolt-engine.js',   label: 'Jolt',   sub: 'C++ · WASM' },
-  cannon: { file: './engines/cannon-engine.js', label: 'Cannon', sub: 'JavaScript' },
-};
 const SHAPE_META = {
   ring:    'Кольцо',
   solid:   'Сплошная',
@@ -21,11 +17,10 @@ const SHAPE_META = {
   wall:    'Стена',
 };
 
-if (!ENGINE_META[params.engine]) params.engine = 'rapier';
 if (!SHAPE_META[params.shape]) params.shape = 'ring';
 if (params.shotMode !== 'camera' && params.shotMode !== 'azimuth') params.shotMode = 'camera';
-if (!Number.isFinite(params.blocks)) params.blocks = 500;
-params.blocks = clamp(Math.round(params.blocks / 100) * 100, 100, 2000);
+if (!Number.isFinite(params.blocks)) params.blocks = 800;
+params.blocks = clamp(Math.round(params.blocks / 100) * 100, 100, BLOCKS_MAX);
 if (!Number.isFinite(params.coreR) || params.coreR < 0.3 || params.coreR > 1.5) params.coreR = 0.5;
 if (!Number.isFinite(params.speed) || params.speed < 15 || params.speed > 80) params.speed = 40;
 if (!Number.isFinite(params.azimuth)) params.azimuth = 0;
@@ -128,8 +123,7 @@ let towerH = 10, towerExtent = 8;
 let awakeBlocks = 0;
 let stepMs = 0;
 let shake = 0;
-let switching = false;
-const engineCache = {};
+let switching = false; // идёт загрузка физического движка
 
 const blockGeo = new THREE.BoxGeometry(0.97, 0.97, 0.97);
 const blockMat = new THREE.MeshStandardMaterial({ roughness: 0.82, metalness: 0.02 });
@@ -189,17 +183,18 @@ function layoutSolid(n) {
 }
 
 function layoutPyramid(n) {
-  const S = Math.round(clamp(Math.sqrt(n / 5.4), 5, 16));
+  // подбираем базу так, чтобы ступенчатая пирамида вмещала ~n блоков:
+  // сумма s^2 от вершины к базе ≈ S^3/3 → S ≈ cubert(3n)
+  const S = Math.round(clamp(Math.cbrt(3 * n), 5, 28));
   const all = [];
   let l = 0;
   while (all.length < n) {
-    const s = Math.max(4, S - (l >> 1));
+    const s = Math.max(4, S - l);
     const off = (s - 1) / 2;
     for (let i = 0; i < s; i++)
       for (let j = 0; j < s; j++)
         all.push({ x: i - off, y: 0.5 + l, z: j - off });
     l++;
-    if (s === 4 && l > 200) break; // страховка
   }
   return finishLayout(all, n);
 }
@@ -261,10 +256,9 @@ function rebuild() {
   built = true;
   $('btnFire').disabled = false;
 
-  toast(`Башня «${SHAPE_META[params.shape]}»: ${layout.pts.length} бл · ${layout.layers} сл · ${ENGINE_META[params.engine].label}`);
-  if (params.engine === 'cannon' && params.blocks > 1200) {
-    toast('Cannon.js (чистый JS) с таким числом блоков будет тормозить — попробуйте Rapier или Jolt', 4500);
-  }
+  let msg = `Башня «${SHAPE_META[params.shape]}»: ${layout.pts.length} бл · ${layout.layers} сл`;
+  if (params.blocks > 3000) msg += ' · в разгар обвала возможны подтормаживания';
+  toast(msg);
 }
 
 function frameTower() {
@@ -378,32 +372,19 @@ function syncCores() {
 }
 
 /* ================= загрузка движка ================= */
-async function setEngine(id) {
-  if (switching) { toast('Дождитесь загрузки движка…'); return; } // защита от гонки при быстрых тапах
+async function initEngine() {
+  if (engine || switching) return;
   switching = true;
-  const meta = ENGINE_META[id];
-  setLoading(true, `Загрузка ${meta.label}…`);
-  const prev = engine;
+  setLoading(true, 'Загрузка Rapier…');
   try {
-    if (!engineCache[id]) {
-      const mod = await import(meta.file);
-      engineCache[id] = await mod.default();
-    }
-    const next = engineCache[id];
-    // Старые тела принадлежат СТАРОМУ движку: очищаем сцену ДО переключения,
-    // иначе хэндлы уйдут в новый движок с ещё не созданным миром (краш).
-    clearSceneObjects();
-    built = false;
-    $('btnFire').disabled = true;
-    engine = next;
-    if (prev && prev !== next) prev.destroyWorld();
+    const mod = await import('./engines/rapier-engine.js');
+    engine = await mod.default();
     await nextFrame(); nextFrame();
     rebuild();
     setStickyErr('');
-    toast(`${meta.label} готов · ${meta.sub}`);
   } catch (e) {
     console.error(e);
-    setStickyErr((e && e.message) || String(e));
+    setStickyErr('загрузка Rapier: ' + ((e && e.message) || e));
     toast('Ошибка: ' + ((e && e.message) || e), 5000);
   }
   switching = false;
@@ -453,7 +434,7 @@ function animate() {
 
 function updateStats() {
   const lines = [
-    `${APP_VERSION} · ${fpsVal} FPS · ${ENGINE_META[params.engine].label}`,
+    `${APP_VERSION} · ${fpsVal} FPS · Rapier · ${blocks.length} бл`,
     `в движении: ${awakeBlocks} · физика: ${stepMs.toFixed(1)} мс`,
   ];
   if (stickyErr) lines.push('⚠ ' + stickyErr);
@@ -502,15 +483,6 @@ $('rSpeed').addEventListener('input', (e) => { params.speed = +e.target.value; $
 $('rAz').addEventListener('input', (e) => { params.azimuth = +e.target.value; $('vAz').textContent = params.azimuth + '°'; saveParams(); });
 $('rAim').addEventListener('input', (e) => { params.aimH = +e.target.value; $('vAim').textContent = params.aimH + '%'; saveParams(); });
 
-$('engines').addEventListener('click', (e) => {
-  const btn = e.target.closest('.eng');
-  if (!btn || btn.dataset.engine === params.engine) return;
-  params.engine = btn.dataset.engine;
-  saveParams();
-  syncUI();
-  setEngine(params.engine);
-});
-
 $('shapes').addEventListener('click', (e) => {
   const btn = e.target.closest('.shp');
   if (!btn || btn.dataset.shape === params.shape) return;
@@ -528,7 +500,7 @@ $('shotModes').addEventListener('click', (e) => {
 });
 
 $('btnBuild').addEventListener('click', async () => {
-  if (!engine) { setEngine(params.engine); return; }
+  if (!engine) { initEngine(); return; }
   $('panel').classList.add('hidden');
   setLoading(true, 'Построение башни…');
   try {
@@ -571,4 +543,4 @@ resize();
 syncUI();
 updateStats();
 animate();
-setEngine(params.engine);
+initEngine();
