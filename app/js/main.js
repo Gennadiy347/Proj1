@@ -10,7 +10,7 @@ function on(id, ev, fn) {
   if (el) el.addEventListener(ev, fn);
   else console.warn('[tower] нет элемента #' + id + ' — пропускаю обработчик');
 }
-const APP_VERSION = 'v1.6.1';
+const APP_VERSION = 'v1.6.2';
 
 /* ================= параметры ================= */
 // iPhone/iPad физически не могут «переварить» оседание 5000 тел (минуты на шагах
@@ -358,6 +358,9 @@ function rebuild() {
   towerExtent = layout.extent;
   frameTower();
   built = true;
+  // calm-сон (принудительное усыпление через 8 c) отсчитывается ОТ ПОСТРОЙКИ,
+  // а не «вечной древности» — иначе башня засыпает мгновенно, вися в воздухе
+  lastFireT = performance.now();
   $('btnFire').disabled = false;
   setCrosshair(true);
   resetCrosshair();
@@ -696,12 +699,14 @@ function animate() {
       // число шагов симуляции, чтобы FPS не проваливался; качество рендера не трогаем
       const maxSub = stepMs > 45 ? 1 : stepMs > 22 ? 2 : 3;
       engine.step(dt, 1 / 60, maxSub);
-      handleContacts();
-      activateNearCores();
       syncBlocks();
       syncCores(dt);
       sfxUpdate(dt);
-    } catch (e) { /* ошибка физики не должна останавливать рендер */ }
+    } catch (e) {
+      // ошибка физики не останавливает рендер, но ВИДНА на экране — без гаданий
+      console.error(e);
+      setStickyErr('физика: ' + ((e && e.message) || e));
+    }
     stepMs += (performance.now() - t0 - stepMs) * 0.08;
     // сторож: шаг дороже 1.2 c (слабое устройство) — облегчаем солвер,
     // оседание идёт дольше, но приложение не «замерзает»
