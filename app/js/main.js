@@ -10,7 +10,7 @@ function on(id, ev, fn) {
   if (el) el.addEventListener(ev, fn);
   else console.warn('[tower] нет элемента #' + id + ' — пропускаю обработчик');
 }
-const APP_VERSION = 'v1.6.5';
+const APP_VERSION = 'v1.6.6';
 
 /* ================= параметры ================= */
 // 5000 доступны везде: гарантированный сон обеспечивает calm-сном (через 8 c
@@ -155,7 +155,10 @@ let solverEased = false;      // сторож уже облегчал солве
 let origPos = null;           // исходные позиции блоков
 let counted = null;           // 1 — блок уже учтён
 let destroyed = 0;
-let lastFireT = -1e9;         // когда был последний выстрел (для гарантированного сна)
+let lastFireT = -1e9; // когда был последний выстрел (реальное время)
+let simSinceFire = 0; // СИМУЛЯЦИОННОЕ время с последнего выстрела/постройки —
+                      // только оно годится для calm-сна (реальное время при низком
+                      // FPS успевает «натикать» за считанные шаги физики)
 
 // перекрестие: доля экрана 0..1 (можно тянуть пальцем)
 let crossFx = 0.5, crossFy = 0.5;
@@ -359,9 +362,9 @@ function rebuild() {
   towerExtent = layout.extent;
   frameTower();
   built = true;
-  // calm-сон (принудительное усыпление через 8 c) отсчитывается ОТ ПОСТРОЙКИ,
-  // а не «вечной древности» — иначе башня засыпает мгновенно, вися в воздухе
+  // calm-сон отсчитывается ОТ ПОСТРОЙКИ — иначе башня засыпает мгновенно, вися в воздухе
   lastFireT = performance.now();
+  simSinceFire = 0;
   $('btnFire').disabled = false;
   setCrosshair(true);
   resetCrosshair();
@@ -480,6 +483,7 @@ function fire() {
   sfxShot();
   shake = params.proj === 'giant' ? 0.9 : 0.55;
   lastFireT = performance.now();
+  simSinceFire = 0;
 }
 
 /* ================= звук (WebAudio, полностью процедурный) ================= */
@@ -584,15 +588,18 @@ function sfxUpdate(dt) {
 }
 
 /* ================= будилка блоков ================= */
-// блоки создаются СПЯЩИМИ (ноль физики до выстрела). Ядро будит блоки ударом
-// (контакт в Rapier пробивает сон), а соседи просыпаются при потере опоры —
-// когда соседний блок заметно сдвинулся, иначе «висят в воздухе».
+// Соседи просыпаются при потере опоры: убирается опора у блока СВЕРХУ (сидел
+// на сдвинувшемся) и боковых на том же уровне. Блок снизу опору не теряет —
+// его не будим (иначе лавинное перебуждение всей кладки).
 function wakeNeighbors(i) {
   const nb = neighbors[i];
   if (!nb) return;
   for (const j of nb) {
     const b = blocks[j];
-    if (b && !b.woke) { b.woke = true; engine.wakeBody(b.h); }
+    if (b && !b.woke) {
+      const dy = origPos[j * 3 + 1] - origPos[i * 3 + 1];
+      if (dy >= 0) { b.woke = true; engine.wakeBody(b.h); } // сверху и на уровне
+    }
   }
 }
 
@@ -600,8 +607,11 @@ function wakeNeighbors(i) {
 // обходим только АКТИВНЫЕ тела (Rapier сам знает, кто движется): O(движущиеся) вместо O(все блоки)
 function syncBlocks() {
   let awake = 0, updated = false;
-  // через 8 c после выстрела всё медленное принудительно засыпает
-  const calm = performance.now() - lastFireT > 8000;
+  // calm-сон по СИМУЛЯЦИОННОМУ времени: через 12 сим-секунд после постройки/выстрела
+  // принудительно засыпает всё, что почти покоится (v<1.2 м/с и не падает —
+  // |vy|<0.3 отсекает блоки в полёте: их замораживать нельзя, повиснут в воздухе).
+  // Завалы из обломков иначе дрожат вечно и держат весь мир активным
+  const calm = simSinceFire > 12;
   const toSleep = [];
   engine.forActive((handle, p, q, body) => {
     const i = handleIdx.get(handle);
@@ -623,7 +633,9 @@ function syncBlocks() {
     if (disp2 > 0.12) wakeNeighbors(i);
     if (calm) {
       const v = engine.getVel(body);
-      if (v.x * v.x + v.y * v.y + v.z * v.z < 2.25) toSleep.push(body); // < 1.5 м/с
+      const slow = v.x * v.x + v.y * v.y + v.z * v.z;
+      const noFall = Math.abs(v.y) < 0.4; // падающие не замораживаем — повиснут
+      if (noFall && (slow < 1.44 || (slow < 9 && p.y < 2.5))) toSleep.push(body);
     }
     awake++;
     updated = true;
@@ -698,7 +710,8 @@ function animate() {
       // адаптивные подшаги: при тяжёлой физике (тысячи тел в обале) снижаем
       // число шагов симуляции, чтобы FPS не проваливался; качество рендера не трогаем
       const maxSub = stepMs > 45 ? 1 : stepMs > 22 ? 2 : 3;
-      engine.step(dt, 1 / 60, maxSub);
+      const nsub = engine.step(dt, 1 / 60, maxSub);
+      simSinceFire += nsub / 60;
       syncBlocks();
       syncCores(dt);
       sfxUpdate(dt);

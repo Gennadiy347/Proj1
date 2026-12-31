@@ -40,7 +40,9 @@ export default async function createRapierEngine() {
         R.RigidBodyDesc.dynamic()
           .setTranslation(x, y, z)
           .setLinearDamping(0.01)
-          .setAngularDamping(0.05)
+          // повышенное угловое затухание: катящиеся по льду кубы иначе катаются
+          // минутами, будят спящих соседей и не дают миру заснуть
+          .setAngularDamping(0.5)
       );
       world.createCollider(
         R.ColliderDesc.cuboid(half, half, half)
@@ -58,6 +60,7 @@ export default async function createRapierEngine() {
           .setTranslation(x, y, z)
           .setLinearDamping(0.02)
           .setAngularDamping(0.6) // иначе ядро катится бесконечно и не засыпает
+          .setCcdEnabled(true) // «пайбуллет»: быстрое тяжёлое ядро не туннелирует сквозь землю/блоки
       );
       const volume = (4 / 3) * Math.PI * r * r * r;
       world.createCollider(
@@ -78,8 +81,9 @@ export default async function createRapierEngine() {
     remove(h) { if (world) world.removeRigidBody(h); },
 
     step(dt, fixed, maxSub) {
-      if (!world) return;
-      // аккумулятор с фиксированным шагом
+      if (!world) return 0;
+      // аккумулятор с фиксированным шагом; возвращает число выполненных подшагов —
+      // по нему считается СИМУЛЯЦИОННОЕ время (calm-сон не должен зависеть от FPS)
       api._acc = (api._acc || 0) + dt;
       let n = 0;
       while (api._acc >= fixed && n < maxSub) {
@@ -89,6 +93,7 @@ export default async function createRapierEngine() {
         n++;
       }
       if (n === maxSub && api._acc > fixed) api._acc = 0; // не копим бесконечно
+      return n;
     },
 
     isSleeping(h) { return h.isSleeping(); },
