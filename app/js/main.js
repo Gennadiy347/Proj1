@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from '../lib/OrbitControls.js';
-import { TowerSim, BLOCK_MATS, CORE_MATS } from './sim.js?v=2.0.0';
+import { TowerSim, BLOCK_MATS, CORE_MATS } from './sim.js?v=2.0.1';
+import { Sfx } from './sfx.js?v=2.0.1';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -11,7 +12,7 @@ function on(id, ev, fn) {
   if (el) el.addEventListener(ev, fn);
   else console.warn('[tower] нет элемента #' + id + ' — пропускаю обработчик');
 }
-const APP_VERSION = 'v2.0.0';
+const APP_VERSION = 'v2.0.1';
 
 /* ================= параметры ================= */
 // 5000 доступны везде: гарантированный сон обеспечивает calm-сном (через 8 c
@@ -431,106 +432,19 @@ function fire() {
   // новый выстрел — новые события потери опоры у будилки (sim.onFire)
   sim.onFire();
 
-  sfxInit();
-  sfxShot();
+  sfx.shot(); // внутри: init/resume по жесту пользователя + гейт тумблера
   shake = params.proj === 'giant' ? 0.9 : 0.55;
 }
 
-/* ================= звук (WebAudio, полностью процедурный) ================= */
-let AC = null, rumbleGain = null, noiseBuf = null, lastThud = 0, silenceT = 0;
-
-function sfxInit() {
-  if (!params.sound) return;
-  if (AC) { if (AC.state === 'suspended') AC.resume().catch(() => {}); return; }
-  try {
-    AC = new (window.AudioContext || window.webkitAudioContext)();
-    const len = Math.floor(AC.sampleRate * 1.5);
-    noiseBuf = AC.createBuffer(1, len, AC.sampleRate);
-    const d = noiseBuf.getChannelData(0);
-    for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
-    // непрерывный грохот обломков: зацикленный шум через НЧ-фильтр
-    const src = AC.createBufferSource();
-    src.buffer = noiseBuf;
-    src.loop = true;
-    const lp = AC.createBiquadFilter();
-    lp.type = 'lowpass';
-    lp.frequency.value = 220;
-    rumbleGain = AC.createGain();
-    rumbleGain.gain.value = 0;
-    src.connect(lp);
-    lp.connect(rumbleGain);
-    rumbleGain.connect(AC.destination);
-    src.start();
-  } catch (e) { AC = null; }
-}
-
-function playNoise(dur, freq, gain) {
-  if (!AC || !noiseBuf) return;
-  try {
-    const src = AC.createBufferSource();
-    src.buffer = noiseBuf;
-    src.loop = true;
-    const f = AC.createBiquadFilter();
-    f.type = 'lowpass';
-    f.frequency.value = freq;
-    const g = AC.createGain();
-    const t = AC.currentTime;
-    g.gain.setValueAtTime(gain, t);
-    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    src.connect(f); f.connect(g); g.connect(AC.destination);
-    src.start(t);
-    src.stop(t + dur);
-  } catch (e) { /* звук не критичен */ }
-}
-
-function playTone(freq, dur, gain) {
-  if (!AC) return;
-  try {
-    const o = AC.createOscillator();
-    o.type = 'sine';
-    const g = AC.createGain();
-    const t = AC.currentTime;
-    o.frequency.setValueAtTime(freq, t);
-    o.frequency.exponentialRampToValueAtTime(Math.max(30, freq * 0.45), t + dur);
-    g.gain.setValueAtTime(gain, t);
-    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    o.connect(g); g.connect(AC.destination);
-    o.start(t);
-    o.stop(t + dur);
-  } catch (e) { /* звук не критичен */ }
-}
-
-function sfxShot() { playTone(95, 0.3, 0.5); playNoise(0.22, 500, 0.4); }
-function sfxBoom() { playTone(52, 0.7, 0.9); playNoise(0.55, 320, 0.7); }
-function sfxThud(v) { playNoise(0.09, 600 + Math.random() * 900, Math.min(0.22, v)); }
-
-function sfxUpdate(dt) {
-  if (!AC || !sim) return;
-  if (!params.sound) { rumbleGain.gain.value = 0; return; }
-  // громкость грохота — от доли блоков в движении; быстрое затухание при тишине
-  const awake = sim.awakeBlocks;
-  const level = awake > 0
-    ? Math.min(0.22, (awake / Math.max(200, sim.count)) * 0.4)
-    : 0;
-  const k = level > rumbleGain.gain.value ? 0.12 : 0.35; // атака мягче, спад резче
-  rumbleGain.gain.value += (level - rumbleGain.gain.value) * k;
-  if (rumbleGain.gain.value < 0.001) rumbleGain.gain.value = 0;
-  // полная тишина: приостанавливаем AudioContext (ноль нагрузки и гарантированное молчание)
-  if (level === 0 && rumbleGain.gain.value === 0) {
-    silenceT += dt;
-    if (silenceT > 2 && AC.state === 'running') AC.suspend().catch(() => {});
-  } else {
-    silenceT = 0;
-    if (AC.state === 'suspended') AC.resume().catch(() => {});
-  }
-  // редкие стуки по случайному блоку (скорость — 0, если он спит)
-  const now = performance.now();
-  if (awake > 0 && now - lastThud > 150 && Math.random() < Math.min(0.12, awake / 1500)) {
-    lastThud = now;
-    const sp = sim.randomActiveSpeed();
-    if (sp > 3.5) sfxThud(sp / 45);
-  }
-}
+/* ================= звук: событийный, без фонового шума (sfx.js) ================= */
+// Никакого зацикленного rumble: shot/boom — по событиям, грохот — по приросту
+// счётчика разрушений, редкие стуки — по выборке скоростей блоков. Планировщик
+// update() зовётся каждый кадр, но внутри не чаще 120 мс и усыпляет контекст
+// в тишине (подробно — шапка sfx.js, тесты — tools/sfx-test.mjs).
+const sfx = new Sfx(
+  () => params.sound,
+  () => (sim ? sim.randomActiveSpeed() : 0),
+);
 
 /* ================= синхронизация ядер -> графика ================= */
 // Трансформации ядер TowerSim ведёт сам (sim.stepOnce); здесь только меши и звук.
@@ -538,7 +452,7 @@ function syncCoresMeshes() {
   for (const c of sim.cores) {
     if (c.boom && !c._boomPlayed) {
       c._boomPlayed = true;
-      sfxBoom();
+      sfx.boom();
       shake = Math.max(shake, 0.75);
     }
     if (c.mesh) {
@@ -554,7 +468,7 @@ async function initEngine() {
   switching = true;
   setLoading(true, 'Загрузка Rapier…');
   try {
-    // в SW прекэш лежит как ?v=2.0.0 (без буквы v) — следим, чтобы URL совпадал,
+    // в SW прекэш лежит как ?v=2.0.1 (без буквы v) — следим, чтобы URL совпадал,
     // иначе адаптер не найдётся в кэше при офлайн-запуске после обновления
     const mod = await import('./engines/rapier-engine.js?v=' + APP_VERSION.replace(/^v/, ''));
     engine = await mod.default();
@@ -598,7 +512,7 @@ function animate() {
         setStickyErr('физика: ' + ((e && e.message) || e));
       }
     }
-    sfxUpdate(dt);
+    sfx.update(performance.now(), sim.awakeBlocks, sim.destroyed);
     // тени пересчитываются, только пока мир живой, и не чаще чем через кадр:
     // у статичной башни карта не меняется, а в обвале лаг в кадр незаметен
     renderer.shadowMap.needsUpdate = !sim.isIdle() && (frameNo++ & 1) === 0;
@@ -720,7 +634,7 @@ on('projs', 'click', (e) => {
 on('optSound', 'click', () => {
   params.sound = !params.sound;
   saveParams();
-  if (params.sound) sfxInit();
+  sfx.setEnabled(params.sound); // выкл — suspend сразу, вкл — init/resume
   syncUI();
 });
 
