@@ -15,13 +15,25 @@
 //      ОПАСЕН (проверено: стопка тонет сквозь землю — Trial B в лаборатории),
 //      поэтому по одному тела не усыпляем никогда.
 //   3. Солвер ×12 дорог на устройстве. Итерации адаптивные по числу активных
-//      тел: >2500 — ×6, >1000 — ×7, >300 — ×8, мало активных — ×10; при
-//      стабильно дорогом шаге минус ещё до пола ×5.
+//      тел: >2500 — ×6, >1000 — ×7, >300 — ×8, мало активных — ×10. Плюс
+//      саморегуляция по фактической цене микрошага (v2.2.0): на башне в
+//      тысячи блоков шаг на iPhone стоил 40–190 мс (5 FPS в обвале) — если
+//      микрошаг стабильно дороже ~22 мс, солвер сползает ступенями до ×3,
+//      но только ПОСЛЕ выстрела, когда ядро вышло из зоны башни И идёт
+//      настоящий хаос обвала (медленных тел <50% активных). Оседание,
+//      пробитие и ползущие кучи держим ≥×5: лёгкий солвер в ползучей куче
+//      гасит микроползучесть ниже порога сна — башня засыпала за шаг до
+//      лавины. Дешёвый шаг — солвер возвращается к норме.
 //   4. На 150 м/с ядро пролетает 2.5 м за шаг: CCD контакт ловит, но глубина
 //      проникновения выбрасывает блоки (лаборатория: блок улетал на −3000 м
 //      и держал мир вечно бодрым). Быстрый полёт дробится на микрошаги
 //      (≤0.35 м за микрошаг, до 8): выброс блока падает с 760 м до ~58 м —
 //      правдоподобные обломки. Плюс страховка от блоков за пределами мира.
+//      На огромных активных башнях число микрошагов тоже адаптивно (v2.2.0):
+//      если весь шаг стабильно дороже ~60 мс, потолок микрошагов сползает
+//      до 3, но НЕ пока живое ядро вблизи башни (иначе пробитие на 150 м/с
+//      ломается) и сбрасывается в максимум при каждом выстреле; на дешёвом
+//      шаге потолок возвращается к 8.
 
 export const STEP = 1 / 60;
 
@@ -204,6 +216,10 @@ export class TowerSim {
     this._stepsSinceBuild = 0;
     this._warm = 0;            // прогрев EMA цены шага (первые шаги — JIT/контакты)
     this._lastActive = 0;      // активных тел на прошлом шаге (адаптивный солвер)
+    this._microMsEma = 0;      // EMA цены одного микрошага (шаг / число микрошагов)
+    this._slowFrac = 0;        // доля активных тел — кандидатов яруса-1 (хаос или ползучесть)
+    this._microCap = MICRO_MAX; // адаптивный потолок микрошагов (саморегуляция цены)
+    this._fired = false;       // был выстрел после постройки (солверу можно дешевле)
   }
 
   isIdle() {
@@ -274,12 +290,19 @@ export class TowerSim {
     this._stepsSinceBuild = 0;
     this._warm = 0;
     this._lastActive = 0;
+    this._microMsEma = 0;
+    this._slowFrac = 0;
+    this._microCap = MICRO_MAX;
+    this._fired = false;
     this.beginFrame();
     return layout;
   }
 
   // выстрел сделан: точки отсчёта будилки — текущие позиции (обломки уже не дома)
   onFire() {
+    this._fired = true; // после выстрела солверу/микрошагам разрешена экономия
+    this._microCap = MICRO_MAX; // свежий выстрел — полные микрошаги: уползший
+    // при оседании потолок ломал пробитие на 150 м/с (ядро отскакивало от грани)
     const { pos, home, wakeMark } = this;
     for (let i = 0; i < this.count; i++) {
       const o = i * 3;
@@ -324,7 +347,8 @@ export class TowerSim {
       const n = Math.ceil(Math.hypot(v.x, v.y, v.z) * STEP / MICRO_TRAVEL);
       if (n > micros) micros = n;
     }
-    if (micros > MICRO_MAX) micros = MICRO_MAX;
+    const cap = Math.min(MICRO_MAX, this._microCap);
+    if (micros > cap) micros = cap;
     const t0 = performance.now();
     if (micros === 1) e.stepOnce();
     else {
@@ -335,21 +359,59 @@ export class TowerSim {
     this._stepsSinceFire++;
     this._stepsSinceBuild++;
     // EMA цены шага: первые шаги — прогрев JIT/контактов, их в среднее не тащим
-    if (this._warm < 5) { this.stepMsEma = took; this._warm++; }
-    else this.stepMsEma += (took - this.stepMsEma) * 0.12;
-    // адаптивный солвер по числу активных тел (проверяется раз в 60 шагов):
-    // много активных — дешевле итерации; мало — дороже, удар и финал обвала
-    // считаются аккуратнее. Стабильно дорогой шаг — штраф до пола ×5.
+    if (this._warm < 5) { this.stepMsEma = took; this._microMsEma = took / micros; this._warm++; }
+    else {
+      this.stepMsEma += (took - this.stepMsEma) * 0.12;
+      this._microMsEma += (took / micros - this._microMsEma) * 0.12;
+    }
+    // Саморегуляция цены шага (проверяется раз в 30 шагов, сдвиги — по одной
+    // ступени, чтобы не дёргать физику резко):
+    //  - норма солвера по числу активных тел: >2500 — ×5, >1000 — ×6, >300 — ×8, мало — ×10;
+    //  - микрошаг дороже ~22 мс (iPhone в обвале 3800 блоков: 40–190 мс/шаг) —
+    //    солвер минус ступень, но не ниже ×3 после выстрела и не ниже ×5 при
+    //    оседании постройки (там качество определяет чистый сон башни);
+    //  - весь шаг дороже ~60 мс — потолок микрошагов минус ступень (пол ×3):
+    //    8 микрошагов по огромной башне — главный источник пиков ~190 мс;
+    //  - шаг подешевел — всё возвращается к норме ступенями вверх.
     if (--this._solverCool <= 0) {
-      this._solverCool = 60;
-      if (this._stepsSinceBuild > 30 && this._lastActive > 0) {
-        let want = this._lastActive > 2500 ? 6 : this._lastActive > 1000 ? 7 : this._lastActive > 300 ? 8 : 10;
-        if (this.stepMsEma > 30) want = Math.max(5, want - 2);
-        if (want !== this.solverIters) {
-          this.solverIters = want;
-          e.setSolver(want);
+      this._solverCool = 60; // как в v2.1.0: чаще трогать солвер нельзя —
+      // микросостояние осевшей башни влияет на пробитие плотных граней
+      // живое ядро вблизи башни (или быстрое на подлёте): пока оно там,
+      // экономию не включаем ни по солверу, ни по микрошагам — лаборатория:
+      // уползший потолок микрошагов ломал пробитие на 150 м/с (ядро
+      // отскакивало от плотной грани, разрушений 31 вместо ~1700).
+      let coreNear = false;
+      if (this._fired) {
+        for (const c of this.cores) {
+          if (e.isSleeping(c.h)) continue;
+          const nearTower = Math.abs(c.x) < this.extent + 4 && Math.abs(c.z) < this.extent + 4 && c.y < this.height + 3;
+          const v = e.getVelInto(c.h, _V);
+          const hot2 = (0.35 * c.v0) * (0.35 * c.v0);
+          if (nearTower || v.x * v.x + v.y * v.y + v.z * v.z > hot2) { coreNear = true; break; }
         }
       }
+      if (this._stepsSinceBuild > 30 && this._lastActive > 0) {
+        const want = this._lastActive > 2500 ? 6 : this._lastActive > 1000 ? 7 : this._lastActive > 300 ? 8 : 10;
+        // пол солвера: ядро вблизи башни — не ниже ×5 (пробитие как в v2.1.0).
+        // Экономия ×3 — когда ядро вышло из зоны/остановилось: на ползущей
+        // куче обломков это уже не опасно, а кадр там дороже всего остального.
+        // Экономия ×3 — только в настоящем хаосе обвала: если медленных тел
+        // (кандидаты яруса-1) меньше половины активных. В ползущей куче
+        // солвер ×3/×4 гасит микроползучесть ниже порога яруса-1 — башня
+        // засыпала за шаг до лавины (лаборатория: лёд 3800/150 м/с,
+        // разрушений 13 вместо 1747). Там держим ≥×5.
+        const floor = this._fired && !coreNear && this._slowFrac < 0.5 ? 3 : 5;
+        let it = this.solverIters;
+        if (this._microMsEma > 22) it = Math.max(floor, it - 1);
+        else if (this._microMsEma < 9 && it < want) it++;
+        if (it > want) it = Math.max(floor, want);
+        if (it !== this.solverIters) {
+          this.solverIters = it;
+          e.setSolver(it);
+        }
+      }
+      if (this.stepMsEma > 60 && this._microCap > 3 && !coreNear) this._microCap--;
+      else if (this.stepMsEma < 22 && this._microCap < MICRO_MAX) this._microCap++;
     }
 
     const pos = this.pos, quat = this.quat, home = this.home;
@@ -447,10 +509,16 @@ export class TowerSim {
       if (b) e.wakeBody(b.h);
     }
     // глобальный сон наборами по ярусам (ядра из sleepQueue — отдельно, как прежде)
+    this._slowFrac = active > 0 ? tier1Queue.length / active : 0;
     this._calm1 = active > 0 && tier1All ? this._calm1 + 1 : 0;
     this._calm2 = active > 0 && tier2All ? this._calm2 + 1 : 0;
     let sleptBlocks = 0;
-    if (this._calm1 >= CALM_STREAK) {
+    // При облегчённом солвере (<×5) ярус-1 требует длинный streak: за 60 шагов
+    // настройка солвера гарантированно вернётся к ≥×5 (пол по _slowFrac), и
+    // ползучая метастабильная башня снова поползёт вместо заморозки сном.
+    // Настоящий покой за 60 шагов тоже уснёт — задержка ≤1 сим-секунды.
+    const calm1Need = this.solverIters >= 5 ? CALM_STREAK : 60;
+    if (this._calm1 >= calm1Need) {
       sleptBlocks = tier1Queue.length;
       for (let k = 0; k < tier1Queue.length; k++) sleepQueue.push(tier1Queue[k]);
       this._calm1 = 0; this._calm2 = 0;
