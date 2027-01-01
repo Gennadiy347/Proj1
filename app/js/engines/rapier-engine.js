@@ -17,6 +17,7 @@ export default async function createRapierEngine() {
     createWorld() {
       world = new R.World({ x: 0, y: -9.81, z: 0 });
       world.timestep = 1 / 60;
+      api._acc = 0; // остаток аккумулятора прежнего мира новому не нужен
       // жёсткий солвер: высокие стопки иначе «ползут» микродрожью и никогда не спят
       world.integrationParameters.numSolverIterations = 12;
     },
@@ -79,6 +80,10 @@ export default async function createRapierEngine() {
     },
 
     remove(h) { if (world) world.removeRigidBody(h); },
+
+    // мгновенный перенос тела без смены скорости: страховка main.js от ядра,
+    // вжатого падающими блоками под плиту земли (см. syncCores)
+    teleport(h, x, y, z) { if (world) h.setTranslation({ x, y, z }, true); },
 
     step(dt, fixed, maxSub) {
       if (!world) return 0;

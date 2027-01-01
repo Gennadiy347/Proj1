@@ -10,13 +10,15 @@ function on(id, ev, fn) {
   if (el) el.addEventListener(ev, fn);
   else console.warn('[tower] нет элемента #' + id + ' — пропускаю обработчик');
 }
-const APP_VERSION = 'v1.7.0';
+const APP_VERSION = 'v1.7.1';
 
 /* ================= параметры ================= */
 // 5000 доступны везде: гарантированный сон обеспечивает calm-сном (через 8 c
 // после постройки/выстрела всё медленное засыпает принудительно) + сторож солвера
 const BLOCKS_MAX = 5000;
-const params = { blocks: 800, coreR: 0.5, speed: 40, shape: 'ring', bMat: 'stone', cMat: 'iron', proj: 'normal', sound: true };
+// чугун на каменных башнях почти не пробивает (4 т против блоков по 2.5 т) —
+// свежеустановленным даём вольфрамовое ядро: первый выстрел должен ломать башню
+const params = { blocks: 800, coreR: 0.5, speed: 40, shape: 'ring', bMat: 'stone', cMat: 'wolfram', proj: 'normal', sound: true };
 try { Object.assign(params, JSON.parse(localStorage.getItem('towerParams') || '{}')); } catch (e) { /* по умолчанию */ }
 
 const SHAPE_META = {
@@ -42,7 +44,7 @@ const CORE_MATS = {
 
 if (!SHAPE_META[params.shape]) params.shape = 'ring';
 if (!BLOCK_MATS[params.bMat]) params.bMat = 'stone';
-if (!CORE_MATS[params.cMat]) params.cMat = 'iron';
+if (!CORE_MATS[params.cMat]) params.cMat = 'wolfram';
 if (!['normal', 'shotgun', 'giant'].includes(params.proj)) params.proj = 'normal';
 params.sound = params.sound !== false;
 if (!Number.isFinite(params.blocks)) params.blocks = 800;
@@ -99,6 +101,7 @@ controls.dampingFactor = 0.08;
 controls.enablePan = false;
 controls.maxPolarAngle = Math.PI / 2 - 0.05;
 controls.minDistance = 3;
+controls.maxDistance = 250; // до первой постройки: иначе тап зума схлопывал камеру в цель (maxDistance по умолчанию 0)
 
 const sun = new THREE.DirectionalLight(0xfff1dc, 2.6);
 sun.castShadow = true;
@@ -272,14 +275,16 @@ function layoutWall(n) {
   let W = Math.ceil(n / (2 * H));
   if (W > 60) { H = Math.min(26, Math.ceil(n / 120)); W = Math.ceil(n / (2 * H)); }
   const all = [];
-  // перевязка «как кирпичная кладка»: нечётные ряды смещены на полблока,
-  // блок лежит на стыке двух нижних — стена держит себя сама, а не трением колонн
+  // РОВНО, блок над блоком, без перевязки. Раньше нечётные ряды были смещены
+  // на полблока «как кирпичная кладка» — Node-тесты показали: концевые блоки
+  // на льду стоят с центром тяжести ровно на краю опоры и падают при постройке
+  // (стена 2000/лёд: 3 блока с 16 м; прямая укладка: 0 падений даже на 26 слоёв).
+  // Прямая укладка заодно чинит будилку: соседи сверху/снизу находятся точно.
   for (let l = 0; l < H; l++) {
     const y = 0.5 + l;
-    const off = (l & 1) ? 0.5 : 0;
     for (const x of [-0.5, 0.5])
       for (let j = 0; j < W; j++)
-        all.push({ x, y, z: j - (W - 1) / 2 + off });
+        all.push({ x, y, z: j - (W - 1) / 2 });
   }
   return finishLayout(all, n);
 }
@@ -376,7 +381,10 @@ function rebuild() {
     origPos[i * 3] = pt.x; origPos[i * 3 + 1] = pt.y; origPos[i * 3 + 2] = pt.z;
     blockColor(col);
     blockMesh.setColorAt(i, col);
-    blocks.push({ i });
+    // ручка тела обязана лежать в самом объекте блока: её читают будилка
+    // (wakeNeighbors) и звук (sfxUpdate) — без неё wakeBody(undefined)
+    // бросал TypeError в syncBlocks на каждом обвале
+    blocks.push({ i, h });
     handleIdx.set(h.handle, i);
   });
   if (blockMesh.instanceColor) blockMesh.instanceColor.needsUpdate = true;
@@ -490,7 +498,9 @@ function fire() {
     // пучок из 8 мелких ядер с разбросом
     const r = Math.max(0.14, params.coreR * 0.42);
     const up = new THREE.Vector3(0, 1, 0);
-    const u = new THREE.Vector3().crossVectors(dir0, up).normalize();
+    const u = new THREE.Vector3().crossVectors(dir0, up);
+    if (u.lengthSq() < 1e-6) u.set(1, 0, 0); // прицел почти вертикален — любая перпендикулярная ось
+    u.normalize();
     const v = new THREE.Vector3().crossVectors(dir0, u).normalize();
     for (let k = 0; k < 8; k++) {
       const dir = dir0.clone()
@@ -507,6 +517,11 @@ function fire() {
     makeCore(params.coreR, cm.density * (4 / 3) * Math.PI * params.coreR * params.coreR * params.coreR,
       params.speed, dir0, dist);
   }
+
+  // новый выстрел — новые события потери опоры: будилка снова разрешена
+  // каждому блоку один раз (флаги woke иначе не сбрасывались никогда,
+  // и будилка молчала уже после второго выстрела)
+  for (const b of blocks) b.woke = false;
 
   sfxInit();
   sfxShot();
@@ -688,6 +703,13 @@ function syncCores(dt) {
   for (const c of cores) {
     if (!engine.isSleeping(c.h)) coresMoving = true;
     const t = engine.copyTransform(c.h);
+    // страховка от «зажатия» ядром в пол: падающие блоки сверху могут вмять
+    // ядро в плиту земли (Node-тест: центр уходил на −0.65 м под поверхность).
+    // Глубоко утонувшее живое ядро поднимаем на поверхность, скорость не трогаем.
+    if (t.p.y < c.r * 0.55) { // и спящее: Rapier может усыпить ядро, уже вжатое в пол
+      engine.teleport(c.h, t.p.x, c.r + 0.05, t.p.z);
+      engine.copyTransform(c.h); // OUT обновлён — t.p теперь после подъёма
+    }
     c.mesh.position.set(t.p.x, t.p.y, t.p.z);
     c.mesh.quaternion.set(t.q.x, t.q.y, t.q.z, t.q.w);
     const v = engine.getVel(c.h);
@@ -717,7 +739,9 @@ async function initEngine() {
   switching = true;
   setLoading(true, 'Загрузка Rapier…');
   try {
-    const mod = await import('./engines/rapier-engine.js?v=' + APP_VERSION);
+    // в SW прекэш лежит как ?v=1.7.1 (без буквы v) — следим, чтобы URL совпадал,
+    // иначе адаптер не найдётся в кэше при офлайн-запуске после обновления
+    const mod = await import('./engines/rapier-engine.js?v=' + APP_VERSION.replace(/^v/, ''));
     engine = await mod.default();
     await nextFrame(); nextFrame();
     rebuild();
@@ -851,7 +875,8 @@ function syncUI() {
       b.dataset.bmat === params.bMat ||
       b.dataset.cmat === params.cMat ||
       b.dataset.p === params.proj));
-  $('optSound').classList.toggle('active', params.sound);
+  const os = $('optSound');
+  if (os) os.classList.toggle('active', params.sound);
 }
 
 on('rBlocks', 'input', (e) => { params.blocks = +e.target.value; $('vBlocks').textContent = params.blocks + ' бл.'; saveParams(); });
