@@ -10,7 +10,7 @@ function on(id, ev, fn) {
   if (el) el.addEventListener(ev, fn);
   else console.warn('[tower] нет элемента #' + id + ' — пропускаю обработчик');
 }
-const APP_VERSION = 'v1.6.8';
+const APP_VERSION = 'v1.6.9';
 
 /* ================= параметры ================= */
 // 5000 доступны везде: гарантированный сон обеспечивает calm-сном (через 8 c
@@ -198,41 +198,39 @@ function finishLayout(all, n) {
   return { pts, layers, h: maxTop + 0.5, extent: Math.max(extent + 0.5, 3) };
 }
 
-function ringRow(s) {
-  const row = [];
-  for (let i = 0; i < s; i++) row.push([i, 0]);
-  for (let j = 1; j < s; j++) row.push([s - 1, j]);
-  for (let i = s - 2; i >= 0; i--) row.push([i, s - 1]);
-  for (let j = s - 2; j >= 1; j--) row.push([0, j]);
-  return row;
-}
 
 function layoutRing(n) {
-  // высота ≤ ~26 слоёв (как у стены с v1.4.1): растущее кольцо иначе растёт вверх
-  // и «плывёт» под собственным весом. С ростом n растут ШИРИНА и ТОЛЩИНА стенок:
-  // одноблочная стенка длиной 49 м выгибается наружу (изгиб), двойная — стоит
-  const t = n > 800 ? 2 : 1; // толщина стенки в блоках: одноблочная длинная ледяная стенка ползёт
-  const s = Math.round(clamp(Math.ceil(n / (t === 2 ? 208 : 104)) + 1, 4, 56));
-  const pOuter = 4 * s - 4;
-  const row = ringRow(s);
-  const off = (s - 1) / 2;
-  const rowIn = t === 2 ? ringRow(Math.max(4, s - 2)) : null;
-  const offIn = (Math.max(4, s - 2) - 1) / 2;
-  const p = pOuter + (t === 2 ? 4 * Math.max(4, s - 2) - 4 : 0);
+  // Высота жёстко ≤ 17 слоёв: лёд выше ползёт при постройке (26 слоёв = 206 падений,
+  // 17 слоёв = 0). С ростом n растут ШИРИНА (c) и толщина стенок.
+  // Укладка РОВНО, блок над блоком (как просил пользователь) — углы и полотна
+  // строго по целой сетке: никаких свесов и скользящих стыков
+  const t = n > 800 ? 2 : 1; // толщина стенок: одноблочная ледяная стенка длиннее ~10 м ползёт
+  const c = Math.max(3, Math.ceil((n / 17 + 8) / (t === 2 ? 16 : 8))); // полусторон
+  const rings = t === 2 ? [c, c - 1] : [c];
+  const p = 8 * rings.reduce((a, b) => a + b, 0);
   const all = [];
   for (let l = 0; l < Math.ceil(n / p); l++) {
     const y = 0.5 + l;
-    // перевязка: нечётные слои сдвинуты на полблока — блок лежит на стыках
-    // двух нижних, а не точно столбиком (ровный столбик льда ползёт)
-    const sh = l % 2 ? 0.5 : 0;
-    for (const [ix, iz] of row) all.push({ x: ix - off + sh, y, z: iz - off + sh });
-    if (rowIn) for (const [ix, iz] of rowIn) all.push({ x: ix - offIn + sh, y, z: iz - offIn + sh });
+    for (const cc of rings) {
+      // углы
+      for (const [sx, sz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]])
+        all.push({ x: sx * cc, y, z: sz * cc });
+      // полотна
+      for (let i = 1; i < cc; i++) {
+        all.push({ x: i, y, z: cc }, { x: -i, y, z: cc }, { x: i, y, z: -cc }, { x: -i, y, z: -cc });
+        all.push({ x: cc, y, z: i }, { x: cc, y, z: -i }, { x: -cc, y, z: i }, { x: -cc, y, z: -i });
+      }
+      // середины полотен
+      all.push({ x: 0, y, z: cc }, { x: 0, y, z: -cc }, { x: cc, y, z: 0 }, { x: -cc, y, z: 0 });
+    }
   }
   return finishLayout(all, n);
 }
 
 function layoutSolid(n) {
-  const s = Math.round(clamp(Math.sqrt(n / 10), 4, 14));
+  // высота ≤ 17 слоёв (сплошная 26 слоёв льда «плывёт» — 5000/5000 в движении);
+  // с ростом n растёт основание s
+  const s = Math.round(clamp(Math.ceil(Math.sqrt(n / 17)), 4, 20));
   const off = (s - 1) / 2;
   const all = [];
   for (let l = 0; l < Math.ceil(n / (s * s)); l++) {
@@ -373,6 +371,12 @@ function rebuild() {
   towerExtent = layout.extent;
   frameTower();
   built = true;
+  // солвер по размеру: у 5000 тел в обале шаг дешевле на ~17% при 10 итерациях
+  // (проверено на стене: сон наступает так же), малым башням оставляем жёсткие 12
+  engine.setSolver(layout.pts.length > 2500 ? 10 : 12);
+  // свежая башня вся в движении — счётчик должен быть актуален сразу
+  // (иначе «мир спит»-оптимизация пропустит первый кадр и башня зависнет)
+  awakeBlocks = layout.pts.length;
   // calm-сон отсчитывается ОТ ПОСТРОЙКИ — иначе башня засыпает мгновенно, вися в воздухе
   lastFireT = performance.now();
   simSinceFire = 0;
@@ -382,7 +386,7 @@ function rebuild() {
 
   toast(`«${SHAPE_META[params.shape]}» из ${BLOCK_MATS[params.bMat].label.toLowerCase()}: ${layout.pts.length} бл · ${layout.layers} сл`, 2000);
   if (layout.pts.length > 2500) {
-    toast(`${layout.pts.length} блоков: оседание подольше (10-20 c), затем 60 FPS`, 3500);
+    toast(`${layout.pts.length} блоков: оседание 5-10 c, затем 60 FPS`, 3500);
   }
 }
 
@@ -716,29 +720,36 @@ function animate() {
   const dt = Math.min(rawDt, 0.05);
 
   if (engine && built) {
-    const t0 = performance.now();
-    try {
-      // адаптивные подшаги: при тяжёлой физике (тысячи тел в обале) снижаем
-      // число шагов симуляции, чтобы FPS не проваливался; качество рендера не трогаем
-      const maxSub = stepMs > 45 ? 1 : stepMs > 22 ? 2 : 3;
-      const nsub = engine.step(dt, 1 / 60, maxSub);
-      simSinceFire += nsub / 60;
-      syncBlocks();
-      syncCores(dt);
-      sfxUpdate(dt);
-    } catch (e) {
-      // ошибка физики не останавливает рендер, но ВИДНА на экране — без гаданий
-      console.error(e);
-      setStickyErr('физика: ' + ((e && e.message) || e));
-    }
-    stepMs += (performance.now() - t0 - stepMs) * 0.08;
-    // сторож: шаг дороже 1.2 c (слабое устройство) — облегчаем солвер,
-    // оседание идёт дольше, но приложение не «замерзает»
-    const lastStepMs = performance.now() - t0;
-    if (lastStepMs > 1200 && !solverEased) {
-      solverEased = true;
-      engine.setSolver(8);
-      toast('Облегчаю физику под это устройство…', 3000);
+    // МИР СПИТ — физику не считаем вовсе (0 мс вместо даже дешёвого шага).
+    // Пробуждение происходит только от нового ядра (launch) — оно увидит anyCore
+    const anyCoreMoving = awakeBlocks > 0 || (() => { for (const c of cores) if (!engine.isSleeping(c.h)) return true; return false; })();
+    if (anyCoreMoving) {
+      const t0 = performance.now();
+      try {
+        // адаптивные подшаги: при тяжёлой физике (тысячи тел в обале) снижаем
+        // число шагов симуляции, чтобы FPS не проваливался; качество рендера не трогаем
+        const maxSub = stepMs > 45 ? 1 : stepMs > 22 ? 2 : 3;
+        const nsub = engine.step(dt, 1 / 60, maxSub);
+        simSinceFire += nsub / 60;
+        syncBlocks();
+        syncCores(dt);
+        sfxUpdate(dt);
+      } catch (e) {
+        // ошибка физики не останавливает рендер, но ВИДНА на экране — без гаданий
+        console.error(e);
+        setStickyErr('физика: ' + ((e && e.message) || e));
+      }
+      stepMs += (performance.now() - t0 - stepMs) * 0.08;
+      // сторож: шаг дороже 1.2 c (слабое устройство) — облегчаем солвер,
+      // оседание идёт дольше, но приложение не «замерзает»
+      const lastStepMs = performance.now() - t0;
+      if (lastStepMs > 1200 && !solverEased) {
+        solverEased = true;
+        engine.setSolver(8);
+        toast('Облегчаю физику под это устройство…', 3000);
+      }
+    } else {
+      sfxUpdate(dt); // затихающий хвост звука без физики
     }
     // тени пересчитываются только когда сцена живая; в покое — заморожены (экономия GPU)
     renderer.shadowMap.needsUpdate = awakeBlocks > 0 || coresMoving;
