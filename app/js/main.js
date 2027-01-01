@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from '../lib/OrbitControls.js';
+import { TowerSim, BLOCK_MATS, CORE_MATS } from './sim.js?v=2.0.0';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -10,7 +11,7 @@ function on(id, ev, fn) {
   if (el) el.addEventListener(ev, fn);
   else console.warn('[tower] нет элемента #' + id + ' — пропускаю обработчик');
 }
-const APP_VERSION = 'v1.7.1';
+const APP_VERSION = 'v2.0.0';
 
 /* ================= параметры ================= */
 // 5000 доступны везде: гарантированный сон обеспечивает calm-сном (через 8 c
@@ -27,19 +28,18 @@ const SHAPE_META = {
   pyramid: 'Пирамида',
   wall:    'Стена',
 };
-// материалы блоков: плотность и трение дают разное поведение, палитры — разный вид
-// (трение льда 0.18: скользкий, но конструкция из него ещё может стоять; 0.045 — «стена из мыла», плывёт)
-const BLOCK_MATS = {
-  wood:  { label: 'Дерево', density: 650,  friction: 0.55, hue: [0.055, 0.105], sat: [0.38, 0.55], light: [0.34, 0.55] },
-  stone: { label: 'Камень', density: 2500, friction: 0.72, hue: [0.60, 0.66],  sat: [0.01, 0.07], light: [0.40, 0.62] },
-  ice:   { label: 'Лёд',    density: 900,  friction: 0.18, hue: [0.52, 0.58],  sat: [0.22, 0.45], light: [0.62, 0.85] },
+// Физика материалов (плотность/трение) живёт в sim.js (BLOCK_MATS/CORE_MATS) —
+// здесь только визуальные палитры блоков и внешний вид ядер.
+const BLOCK_PALETTE = {
+  wood:  { hue: [0.055, 0.105], sat: [0.38, 0.55], light: [0.34, 0.55] },
+  stone: { hue: [0.60, 0.66],  sat: [0.01, 0.07], light: [0.40, 0.62] },
+  ice:   { hue: [0.52, 0.58],  sat: [0.22, 0.45], light: [0.62, 0.85] },
 };
-// материалы ядра: масса = плотность × объём
-const CORE_MATS = {
-  iron:    { label: 'Чугун',    density: 7800,  color: 0x39404a, metalness: 0.9,  roughness: 0.28 },
-  wolfram: { label: 'Вольфрам', density: 19300, color: 0x27303e, metalness: 0.95, roughness: 0.18 },
-  stone:   { label: 'Камень',   density: 2500,  color: 0x8a7f72, metalness: 0.05, roughness: 0.9 },
-  wood:    { label: 'Дерево',   density: 650,   color: 0x9a6a3c, metalness: 0.0,  roughness: 0.85 },
+const CORE_VISUAL = {
+  iron:    { color: 0x39404a, metalness: 0.9,  roughness: 0.28 },
+  wolfram: { color: 0x27303e, metalness: 0.95, roughness: 0.18 },
+  stone:   { color: 0x8a7f72, metalness: 0.05, roughness: 0.9 },
+  wood:    { color: 0x9a6a3c, metalness: 0.0,  roughness: 0.85 },
 };
 
 if (!SHAPE_META[params.shape]) params.shape = 'ring';
@@ -139,29 +139,15 @@ scene.add(new THREE.HemisphereLight(0xbcd7ff, 0x6b5b4c, 0.55));
 })();
 
 /* ================= состояние ================= */
+// Вся физика (блоки, ядра, сон, будилка, счётчики) живёт в TowerSim (sim.js).
+// Здесь — только three-объекты и UI-состояние.
 let engine = null;
+let sim = null;
 let blockMesh = null;
-let blocks = [];              // { i, h, fixed }
-let neighbors = [];           // индексы соседей по исходной кладке
-let handleIdx = new Map();    // rapier handle -> индекс в blocks
-let cores = [];               // { h, mesh, v0, boom }
 let built = false;
 let towerH = 10, towerExtent = 8;
-let awakeBlocks = 0;
-let coresMoving = false; // есть хотя бы одно летящее ядро (для теней/звука)
-let stepMs = 0;
 let shake = 0;
 let switching = false;        // идёт загрузка физического движка
-let solverEased = false;      // сторож уже облегчал солвер
-
-// счёт разрушений
-let origPos = null;           // исходные позиции блоков
-let counted = null;           // 1 — блок уже учтён
-let destroyed = 0;
-let lastFireT = -1e9; // когда был последний выстрел (реальное время)
-let simSinceFire = 0; // СИМУЛЯЦИОННОЕ время с последнего выстрела/постройки —
-                      // только оно годится для calm-сна (реальное время при низком
-                      // FPS успевает «натикать» за считанные шаги физики)
 
 // перекрестие: доля экрана 0..1 (можно тянуть пальцем)
 let crossFx = 0.5, crossFy = 0.5;
@@ -181,7 +167,7 @@ const _ray = new THREE.Raycaster();
 const coreMatCache = {};
 function getCoreMat(id) {
   if (!coreMatCache[id]) {
-    const m = CORE_MATS[id];
+    const m = CORE_VISUAL[id];
     coreMatCache[id] = new THREE.MeshStandardMaterial({
       color: m.color, metalness: m.metalness, roughness: m.roughness,
     });
@@ -198,98 +184,8 @@ function getCoreGeo(r) {
   return coreGeoCache.get(k);
 }
 
-/* ================= раскладки башен ================= */
-function finishLayout(all, n) {
-  const pts = all.slice(0, n);
-  let maxTop = 0, extent = 0;
-  for (const p of pts) {
-    if (p.y > maxTop) maxTop = p.y;
-    extent = Math.max(extent, Math.hypot(p.x, p.z));
-  }
-  const layers = new Set(pts.map((p) => p.y.toFixed(2))).size;
-  return { pts, layers, h: maxTop + 0.5, extent: Math.max(extent + 0.5, 3) };
-}
-
-
-function layoutRing(n) {
-  // Высота жёстко ≤ 17 слоёв: лёд выше ползёт при постройке (26 слоёв = 206 падений,
-  // 17 слоёв = 0). С ростом n растут ШИРИНА (c) и толщина стенок.
-  // Укладка РОВНО, блок над блоком (как просил пользователь) — углы и полотна
-  // строго по целой сетке: никаких свесов и скользящих стыков
-  const t = n > 800 ? 2 : 1; // толщина стенок: одноблочная ледяная стенка длиннее ~10 м ползёт
-  const c = Math.max(3, Math.ceil((n / 17 + 8) / (t === 2 ? 16 : 8))); // полусторон
-  const rings = t === 2 ? [c, c - 1] : [c];
-  const p = 8 * rings.reduce((a, b) => a + b, 0);
-  const all = [];
-  for (let l = 0; l < Math.ceil(n / p); l++) {
-    const y = 0.5 + l;
-    for (const cc of rings) {
-      // углы
-      for (const [sx, sz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]])
-        all.push({ x: sx * cc, y, z: sz * cc });
-      // полотна
-      for (let i = 1; i < cc; i++) {
-        all.push({ x: i, y, z: cc }, { x: -i, y, z: cc }, { x: i, y, z: -cc }, { x: -i, y, z: -cc });
-        all.push({ x: cc, y, z: i }, { x: cc, y, z: -i }, { x: -cc, y, z: i }, { x: -cc, y, z: -i });
-      }
-      // середины полотен
-      all.push({ x: 0, y, z: cc }, { x: 0, y, z: -cc }, { x: cc, y, z: 0 }, { x: -cc, y, z: 0 });
-    }
-  }
-  return finishLayout(all, n);
-}
-
-function layoutSolid(n) {
-  // высота ≤ 17 слоёв (сплошная 26 слоёв льда «плывёт» — 5000/5000 в движении);
-  // с ростом n растёт основание s
-  const s = Math.round(clamp(Math.ceil(Math.sqrt(n / 17)), 4, 20));
-  const off = (s - 1) / 2;
-  const all = [];
-  for (let l = 0; l < Math.ceil(n / (s * s)); l++) {
-    const y = 0.5 + l;
-    for (let i = 0; i < s; i++)
-      for (let j = 0; j < s; j++)
-        all.push({ x: i - off, y, z: j - off });
-  }
-  return finishLayout(all, n);
-}
-
-function layoutPyramid(n) {
-  // сумма s^2 от вершины к базе ≈ S^3/3 → S ≈ cubert(3n)
-  const S = Math.round(clamp(Math.cbrt(3 * n), 5, 28));
-  const all = [];
-  let l = 0;
-  while (all.length < n) {
-    const s = Math.max(4, S - l);
-    const off = (s - 1) / 2;
-    for (let i = 0; i < s; i++)
-      for (let j = 0; j < s; j++)
-        all.push({ x: i - off, y: 0.5 + l, z: j - off });
-    l++;
-  }
-  return finishLayout(all, n);
-}
-
-function layoutWall(n) {
-  let H = Math.round(clamp(Math.sqrt(n / 8), 4, 26));
-  let W = Math.ceil(n / (2 * H));
-  if (W > 60) { H = Math.min(26, Math.ceil(n / 120)); W = Math.ceil(n / (2 * H)); }
-  const all = [];
-  // РОВНО, блок над блоком, без перевязки. Раньше нечётные ряды были смещены
-  // на полблока «как кирпичная кладка» — Node-тесты показали: концевые блоки
-  // на льду стоят с центром тяжести ровно на краю опоры и падают при постройке
-  // (стена 2000/лёд: 3 блока с 16 м; прямая укладка: 0 падений даже на 26 слоёв).
-  // Прямая укладка заодно чинит будилку: соседи сверху/снизу находятся точно.
-  for (let l = 0; l < H; l++) {
-    const y = 0.5 + l;
-    for (const x of [-0.5, 0.5])
-      for (let j = 0; j < W; j++)
-        all.push({ x, y, z: j - (W - 1) / 2 });
-  }
-  return finishLayout(all, n);
-}
-
-const LAYOUTS = { ring: layoutRing, solid: layoutSolid, pyramid: layoutPyramid, wall: layoutWall };
+/* Раскладки башен (LAYOUTS) и материалы физики переехали в sim.js:
+   TowerSim строит из них миры, Node-тест импортирует тот же модуль. */
 
 /* ================= построение ================= */
 function setCrosshair(on) {
@@ -321,95 +217,115 @@ function aimPointers() {
 }
 
 function clearSceneObjects() {
-  for (const c of cores) { engine && engine.remove(c.h); scene.remove(c.mesh); } // геометрия/материал ядер кэшированы
-  cores = [];
+  // тела снесёт sim.build() через destroyWorld — здесь только меши
+  if (sim) for (const c of sim.cores) { if (c.mesh) scene.remove(c.mesh); } // геометрия/материал ядер кэшированы
   if (blockMesh) { scene.remove(blockMesh); blockMesh.dispose(); blockMesh = null; }
-  blocks = [];
-  neighbors = [];
-  handleIdx = new Map();
-  destroyed = 0;
 }
 
 function blockColor(col) {
-  const m = BLOCK_MATS[params.bMat];
+  const m = BLOCK_PALETTE[params.bMat];
   const h = m.hue[0] + Math.random() * (m.hue[1] - m.hue[0]);
   const s = m.sat[0] + Math.random() * (m.sat[1] - m.sat[0]);
   const l = m.light[0] + Math.random() * (m.light[1] - m.light[0]);
   col.setHSL(h, s, l);
 }
 
-function rebuild() {
-  if (!engine) return;
-  clearSceneObjects();
-  engine.destroyWorld();
-  engine.createWorld();
-  engine.addGround(0, -1, 0, 800, 1, 800);
-
-  const layout = LAYOUTS[params.shape](params.blocks);
-  const bm = BLOCK_MATS[params.bMat];
-  blockMesh = new THREE.InstancedMesh(blockGeo, blockMat, layout.pts.length);
-  blockMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-  // поля частичной загрузки (эта сборка three читает их в updateBuffer)
-  {
-    const im = blockMesh.instanceMatrix;
-    if (!im.updateRanges) im.updateRanges = [];
-    if (!im.clearUpdateRanges) im.clearUpdateRanges = () => { im.updateRanges.length = 0; };
-  }
-  blockMesh.castShadow = true;
-  blockMesh.receiveShadow = true;
-
-  origPos = new Float32Array(layout.pts.length * 3);
-  counted = new Uint8Array(layout.pts.length);
-  handleIdx = new Map();
-
-  // соседство по исходной решётке (для распространения обвала: потерял опору — падай)
-  const grid = new Map();
-  const gkey = (x, y, z) => Math.round(x * 2) + ',' + Math.round(y * 2) + ',' + Math.round(z * 2);
-  layout.pts.forEach((p, i) => grid.set(gkey(p.x, p.y, p.z), i));
-  const NB = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
-  neighbors = layout.pts.map((p) =>
-    NB.map(([dx, dy, dz]) => grid.get(gkey(p.x + dx, p.y + dy, p.z + dz)))
-      .filter((v) => v !== undefined));
-
-  const col = new THREE.Color();
-  layout.pts.forEach((pt, i) => {
-    const h = engine.addBox(pt.x, pt.y, pt.z, 0.5, bm.density, bm.friction);
-    _P.set(pt.x, pt.y, pt.z);
-    _Q.identity();
+function syncDirtyFromSim() {
+  if (!blockMesh || !sim) return;
+  const list = sim.dirtyList;
+  if (!list.length) return;
+  const pos = sim.pos, quat = sim.quat;
+  let minI = Infinity, maxI = -Infinity;
+  for (const i of list) {
+    const o = i * 3, qo = i * 4;
+    _P.set(pos[o], pos[o + 1], pos[o + 2]);
+    _Q.set(quat[qo], quat[qo + 1], quat[qo + 2], quat[qo + 3]);
     _M.compose(_P, _Q, _S);
     blockMesh.setMatrixAt(i, _M);
-    origPos[i * 3] = pt.x; origPos[i * 3 + 1] = pt.y; origPos[i * 3 + 2] = pt.z;
+    if (i < minI) minI = i;
+    if (i > maxI) maxI = i;
+  }
+  const im = blockMesh.instanceMatrix;
+  if (typeof im.addUpdateRange === 'function') im.addUpdateRange(minI * 16, (maxI - minI + 1) * 16);
+  else {
+    if (!im.updateRanges) im.updateRanges = [];
+    im.updateRanges.push({ start: minI * 16, count: (maxI - minI + 1) * 16 });
+  }
+  im.needsUpdate = true;
+  list.length = 0;
+}
+
+function syncAllFromSim() {
+  const pos = sim.pos, quat = sim.quat;
+  for (let i = 0; i < sim.count; i++) {
+    const o = i * 3, qo = i * 4;
+    _P.set(pos[o], pos[o + 1], pos[o + 2]);
+    _Q.set(quat[qo], quat[qo + 1], quat[qo + 2], quat[qo + 3]);
+    _M.compose(_P, _Q, _S);
+    blockMesh.setMatrixAt(i, _M);
+  }
+  blockMesh.instanceMatrix.needsUpdate = true;
+}
+
+// Пред-оседание при постройке: крутим шаги кусками (бюджет 90 мс на кусок,
+// уступка кадру между кусками), пока мир не уснёт по правилам sim.js.
+// Башня появляется уже спящей — устройство не тратит первые секунды на
+// «оседание в 5 FPS», ради которого весь v2 и затевался.
+async function preSettle() {
+  setLoading(true, 'Оседание башни…');
+  const MAX_STEPS = 360;
+  const t0 = performance.now();
+  let steps = 0;
+  while (steps < MAX_STEPS && !sim.isIdle()) {
+    sim.beginFrame();
+    const c0 = performance.now();
+    while (steps < MAX_STEPS && performance.now() - c0 < 90) {
+      sim.stepOnce();
+      steps++;
+      if (sim.isIdle()) break;
+    }
+    syncDirtyFromSim();
+    renderer.shadowMap.needsUpdate = true;
+    renderer.render(scene, camera);
+    if (performance.now() - t0 > 5000) break;
+    await nextFrame();
+  }
+  sim.beginFrame();
+}
+
+async function rebuild() {
+  if (!engine || !sim) return;
+  setLoading(true, 'Построение башни…');
+  clearSceneObjects();
+  const info = sim.build(params.shape, params.blocks, params.bMat);
+  towerH = info.h;
+  towerExtent = info.extent;
+
+  blockMesh = new THREE.InstancedMesh(blockGeo, blockMat, info.pts.length);
+  blockMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  blockMesh.castShadow = true;
+  blockMesh.receiveShadow = true;
+  const col = new THREE.Color();
+  for (let i = 0; i < info.pts.length; i++) {
     blockColor(col);
     blockMesh.setColorAt(i, col);
-    // ручка тела обязана лежать в самом объекте блока: её читают будилка
-    // (wakeNeighbors) и звук (sfxUpdate) — без неё wakeBody(undefined)
-    // бросал TypeError в syncBlocks на каждом обвале
-    blocks.push({ i, h });
-    handleIdx.set(h.handle, i);
-  });
+  }
   if (blockMesh.instanceColor) blockMesh.instanceColor.needsUpdate = true;
   scene.add(blockMesh);
+  syncAllFromSim();
 
-  towerH = layout.h;
-  towerExtent = layout.extent;
   frameTower();
   built = true;
-  // солвер по размеру: у 5000 тел в обале шаг дешевле на ~17% при 10 итерациях
-  // (проверено на стене: сон наступает так же), малым башням оставляем жёсткие 12
-  engine.setSolver(layout.pts.length > 2500 ? 10 : 12);
-  // свежая башня вся в движении — счётчик должен быть актуален сразу
-  // (иначе «мир спит»-оптимизация пропустит первый кадр и башня зависнет)
-  awakeBlocks = layout.pts.length;
-  // calm-сон отсчитывается ОТ ПОСТРОЙКИ — иначе башня засыпает мгновенно, вися в воздухе
-  lastFireT = performance.now();
-  simSinceFire = 0;
   $('btnFire').disabled = false;
   setCrosshair(true);
   resetCrosshair();
 
-  toast(`«${SHAPE_META[params.shape]}» из ${BLOCK_MATS[params.bMat].label.toLowerCase()}: ${layout.pts.length} бл · ${layout.layers} сл`, 2000);
-  if (layout.pts.length > 2500) {
-    toast(`${layout.pts.length} блоков: оседание 5-10 c, затем 60 FPS`, 3500);
+  await preSettle();
+  syncAllFromSim(); // финальная картинка — точно по уснувшим телам
+
+  toast(`«${SHAPE_META[params.shape]}» из ${BLOCK_MATS[params.bMat].label.toLowerCase()}: ${info.pts.length} бл · ${info.layers} сл`, 2000);
+  if (info.pts.length > 2500) {
+    toast(`${info.pts.length} блоков: башня уже осела и спит`, 3500);
   }
 }
 
@@ -460,8 +376,9 @@ function aimTarget() {
   return camera.position.clone().addScaledVector(dir, 80);
 }
 
-// спавн одного снаряда
-function makeCore(r, mass, speed, dir, dist) {
+// спавн одного снаряда: позицию и формулу безопасной дистанции считает main,
+// тело создаёт TowerSim (sim.fireCore)
+function makeCore(r, density, speed, dir, dist) {
   // спавн всегда ПЕРЕД камерой на безопасном расстоянии: минимум r+1.2 (иначе
   // шар рождался у самого носа и «закрывал экран»), не дальше 3.5;
   // для крупных ядер (гигант r≈2) отодвигаем сильнее — r*2.8, чтобы не занимал кадр
@@ -469,25 +386,19 @@ function makeCore(r, mass, speed, dir, dist) {
   const spawn = camera.position.clone().addScaledVector(dir, d);
   spawn.y = Math.max(spawn.y, r + 0.05);
 
-  const h = engine.addSphere(spawn.x, spawn.y, spawn.z, r, mass);
-  engine.launch(h, dir.x * speed, dir.y * speed, dir.z * speed);
+  const { core, removed } = sim.fireCore(r, density, speed, spawn.x, spawn.y, spawn.z, dir.x, dir.y, dir.z);
+  if (removed && removed.mesh) scene.remove(removed.mesh); // геометрия кэширована — не dispose
 
   const mesh = new THREE.Mesh(getCoreGeo(r), getCoreMat(params.cMat));
   mesh.castShadow = true;
   mesh.position.copy(spawn);
   scene.add(mesh);
-  const c = { h, mesh, v0: speed, boom: false, r };
-  cores.push(c);
-
-  if (cores.length > 14) {
-    const old = cores.shift();
-    engine.remove(old.h);
-    scene.remove(old.mesh); // геометрия кэширована — не dispose
-  }
+  core.mesh = mesh;
+  return core;
 }
 
 function fire() {
-  if (!built || !engine) return;
+  if (!built || !engine || !sim) return;
   const cm = CORE_MATS[params.cMat];
   const target = aimTarget();
   const dist = target.distanceTo(camera.position);
@@ -508,26 +419,21 @@ function fire() {
         .addScaledVector(v, (Math.random() - 0.5) * 0.16)
         .normalize();
       const sp = params.speed * (0.92 + Math.random() * 0.16);
-      makeCore(r, cm.density * (4 / 3) * Math.PI * r * r * r, sp, dir, dist);
+      makeCore(r, cm.density, sp, dir, dist);
     }
   } else if (params.proj === 'giant') {
     const r = Math.min(2.0, params.coreR * 1.6);
-    makeCore(r, cm.density * (4 / 3) * Math.PI * r * r * r, params.speed, dir0, dist);
+    makeCore(r, cm.density, params.speed, dir0, dist);
   } else {
-    makeCore(params.coreR, cm.density * (4 / 3) * Math.PI * params.coreR * params.coreR * params.coreR,
-      params.speed, dir0, dist);
+    makeCore(params.coreR, cm.density, params.speed, dir0, dist);
   }
 
-  // новый выстрел — новые события потери опоры: будилка снова разрешена
-  // каждому блоку один раз (флаги woke иначе не сбрасывались никогда,
-  // и будилка молчала уже после второго выстрела)
-  for (const b of blocks) b.woke = false;
+  // новый выстрел — новые события потери опоры у будилки (sim.onFire)
+  sim.onFire();
 
   sfxInit();
   sfxShot();
   shake = params.proj === 'giant' ? 0.9 : 0.55;
-  lastFireT = performance.now();
-  simSinceFire = 0;
 }
 
 /* ================= звук (WebAudio, полностью процедурный) ================= */
@@ -599,16 +505,17 @@ function sfxBoom() { playTone(52, 0.7, 0.9); playNoise(0.55, 320, 0.7); }
 function sfxThud(v) { playNoise(0.09, 600 + Math.random() * 900, Math.min(0.22, v)); }
 
 function sfxUpdate(dt) {
-  if (!AC) return;
+  if (!AC || !sim) return;
   if (!params.sound) { rumbleGain.gain.value = 0; return; }
   // громкость грохота — от доли блоков в движении; быстрое затухание при тишине
-  const level = awakeBlocks > 0
-    ? Math.min(0.22, (awakeBlocks / Math.max(200, blocks.length)) * 0.4)
+  const awake = sim.awakeBlocks;
+  const level = awake > 0
+    ? Math.min(0.22, (awake / Math.max(200, sim.count)) * 0.4)
     : 0;
   const k = level > rumbleGain.gain.value ? 0.12 : 0.35; // атака мягче, спад резче
   rumbleGain.gain.value += (level - rumbleGain.gain.value) * k;
   if (rumbleGain.gain.value < 0.001) rumbleGain.gain.value = 0;
-  // полная тишина: приостанавливаем AudioContext (ноль нагрузки и гарантированный молчание)
+  // полная тишина: приостанавливаем AudioContext (ноль нагрузки и гарантированное молчание)
   if (level === 0 && rumbleGain.gain.value === 0) {
     silenceT += dt;
     if (silenceT > 2 && AC.state === 'running') AC.suspend().catch(() => {});
@@ -616,119 +523,27 @@ function sfxUpdate(dt) {
     silenceT = 0;
     if (AC.state === 'suspended') AC.resume().catch(() => {});
   }
-  // редкие стуки по выборочным движущимся блокам
+  // редкие стуки по случайному блоку (скорость — 0, если он спит)
   const now = performance.now();
-  if (awakeBlocks > 0 && now - lastThud > 150 && Math.random() < Math.min(0.12, awakeBlocks / 1500)) {
+  if (awake > 0 && now - lastThud > 150 && Math.random() < Math.min(0.12, awake / 1500)) {
     lastThud = now;
-    const b = blocks[(Math.random() * blocks.length) | 0];
-    try {
-      if (!engine.isSleeping(b.h)) {
-        const v = engine.getVel(b.h);
-        const sp = Math.hypot(v.x, v.y, v.z);
-        if (sp > 3.5) sfxThud(sp / 45);
-      }
-    } catch (e) { /* ignore */ }
+    const sp = sim.randomActiveSpeed();
+    if (sp > 3.5) sfxThud(sp / 45);
   }
 }
 
-/* ================= будилка блоков ================= */
-// Соседи просыпаются при потере опоры: убирается опора у блока СВЕРХУ (сидел
-// на сдвинувшемся) и боковых на том же уровне. Блок снизу опору не теряет —
-// его не будим (иначе лавинное перебуждение всей кладки).
-function wakeNeighbors(i) {
-  const nb = neighbors[i];
-  if (!nb) return;
-  for (const j of nb) {
-    const b = blocks[j];
-    if (b && !b.woke) {
-      const dy = origPos[j * 3 + 1] - origPos[i * 3 + 1];
-      if (dy >= 0) { b.woke = true; engine.wakeBody(b.h); } // сверху и на уровне
+/* ================= синхронизация ядер -> графика ================= */
+// Трансформации ядер TowerSim ведёт сам (sim.stepOnce); здесь только меши и звук.
+function syncCoresMeshes() {
+  for (const c of sim.cores) {
+    if (c.boom && !c._boomPlayed) {
+      c._boomPlayed = true;
+      sfxBoom();
+      shake = Math.max(shake, 0.75);
     }
-  }
-}
-
-/* ================= синхронизация физика -> графика ================= */
-// обходим только АКТИВНЫЕ тела (Rapier сам знает, кто движется): O(движущиеся) вместо O(все блоки)
-function syncBlocks() {
-  let awake = 0, updated = false;
-  let minI = Infinity, maxI = -Infinity; // диапазон изменённых инстансов (частичная загрузка)
-  // calm-сон по СИМУЛЯЦИОННОМУ времени: через 12 сим-секунд после постройки/выстрела
-  // принудительно засыпает всё, что почти покоится (v<1.2 м/с и не падает —
-  // |vy|<0.3 отсекает блоки в полёте: их замораживать нельзя, повиснут в воздухе).
-  // Завалы из обломков иначе дрожат вечно и держат весь мир активным
-  const calm = simSinceFire > 12;
-  const toSleep = [];
-  engine.forActive((handle, p, q, body) => {
-    const i = handleIdx.get(handle);
-    if (i === undefined) return;
-    _P.set(p.x, p.y, p.z);
-    _Q.set(q.x, q.y, q.z, q.w);
-    _M.compose(_P, _Q, _S);
-    blockMesh.setMatrixAt(i, _M);
-    if (i < minI) minI = i;
-    if (i > maxI) maxI = i;
-    const o = i * 3;
-    const dx = p.x - origPos[o], dy = p.y - origPos[o + 1], dz = p.z - origPos[o + 2];
-    const disp2 = dx * dx + dy * dy + dz * dz;
-    if (counted && !counted[i]) {
-      if (disp2 > 2.25) {
-        counted[i] = 1;
-        destroyed++;
-      }
-    }
-    // потеря опоры: блок заметно сдвинулся — будим исходных соседей
-    if (disp2 > 0.12) wakeNeighbors(i);
-    if (calm) {
-      const v = engine.getVel(body);
-      const slow = v.x * v.x + v.y * v.y + v.z * v.z;
-      const noFall = Math.abs(v.y) < 0.4; // падающие не замораживаем — повиснут
-      if (noFall && (slow < 1.44 || (slow < 9 && p.y < 2.5))) toSleep.push(body);
-    }
-    awake++;
-    updated = true;
-  });
-  for (const b of toSleep) engine.sleepBody(b);
-  if (updated && maxI >= 0) {
-    // частичная загрузка: на GPU уходит только изменённый диапазон матриц
-    // (полная загрузка 5000 инстансов — 320 КБ/кадр; при мелких событиях — сотни байт)
-    const im = blockMesh.instanceMatrix;
-    im.updateRanges.push({ start: minI * 16, count: (maxI - minI + 1) * 16 });
-    im.needsUpdate = true;
-  }
-  awakeBlocks = awake;
-}
-
-function syncCores(dt) {
-  coresMoving = false;
-  for (const c of cores) {
-    if (!engine.isSleeping(c.h)) coresMoving = true;
-    const t = engine.copyTransform(c.h);
-    // страховка от «зажатия» ядром в пол: падающие блоки сверху могут вмять
-    // ядро в плиту земли (Node-тест: центр уходил на −0.65 м под поверхность).
-    // Глубоко утонувшее живое ядро поднимаем на поверхность, скорость не трогаем.
-    if (t.p.y < c.r * 0.55) { // и спящее: Rapier может усыпить ядро, уже вжатое в пол
-      engine.teleport(c.h, t.p.x, c.r + 0.05, t.p.z);
-      engine.copyTransform(c.h); // OUT обновлён — t.p теперь после подъёма
-    }
-    c.mesh.position.set(t.p.x, t.p.y, t.p.z);
-    c.mesh.quaternion.set(t.q.x, t.q.y, t.q.z, t.q.w);
-    const v = engine.getVel(c.h);
-    const sp = Math.hypot(v.x, v.y, v.z);
-    // первый контакт с чем-то твёрдым у башни
-    if (!c.boom) {
-      const near = Math.hypot(t.p.x, t.p.z) < towerExtent + 4 && t.p.y < towerH + 3;
-      if (sp < c.v0 * 0.65 && near) {
-        c.boom = true;
-        sfxBoom();
-        shake = Math.max(shake, 0.75);
-      }
-    }
-    // докатившееся ядро засыпает: без этого оно катится вечно и держит мир активным
-    if (!engine.isSleeping(c.h)) {
-      if (sp < 1.2 && t.p.y < c.r + 0.6) {
-        c.slowT = (c.slowT || 0) + dt;
-        if (c.slowT > 1.2) { engine.sleepBody(c.h); c.slowT = 0; }
-      } else c.slowT = 0;
+    if (c.mesh) {
+      c.mesh.position.set(c.x, c.y, c.z);
+      c.mesh.quaternion.set(c.qx, c.qy, c.qz, c.qw);
     }
   }
 }
@@ -739,12 +554,13 @@ async function initEngine() {
   switching = true;
   setLoading(true, 'Загрузка Rapier…');
   try {
-    // в SW прекэш лежит как ?v=1.7.1 (без буквы v) — следим, чтобы URL совпадал,
+    // в SW прекэш лежит как ?v=2.0.0 (без буквы v) — следим, чтобы URL совпадал,
     // иначе адаптер не найдётся в кэше при офлайн-запуске после обновления
     const mod = await import('./engines/rapier-engine.js?v=' + APP_VERSION.replace(/^v/, ''));
     engine = await mod.default();
+    sim = new TowerSim(engine);
     await nextFrame(); nextFrame();
-    rebuild();
+    await rebuild();
     setStickyErr('');
   } catch (e) {
     console.error(e);
@@ -760,46 +576,32 @@ const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 /* ================= цикл ================= */
 const clock = new THREE.Clock();
 let fpsFrames = 0, fpsTime = 0, fpsVal = 0;
+let frameNo = 0;
 
 function animate() {
   requestAnimationFrame(animate);
   const rawDt = clock.getDelta();
   const dt = Math.min(rawDt, 0.05);
 
-  if (engine && built) {
-    // МИР СПИТ — физику не считаем вовсе (0 мс вместо даже дешёвого шага).
-    // Пробуждение происходит только от нового ядра (launch) — оно увидит anyCore
-    const anyCoreMoving = awakeBlocks > 0 || (() => { for (const c of cores) if (!engine.isSleeping(c.h)) return true; return false; })();
-    if (anyCoreMoving) {
-      const t0 = performance.now();
+  if (engine && sim && built) {
+    if (!sim.isIdle()) {
       try {
-        // адаптивные подшаги: при тяжёлой физике (тысячи тел в обале) снижаем
-        // число шагов симуляции, чтобы FPS не проваливался; качество рендера не трогаем
-        const maxSub = stepMs > 45 ? 1 : stepMs > 22 ? 2 : 3;
-        const nsub = engine.step(dt, 1 / 60, maxSub);
-        simSinceFire += nsub / 60;
-        syncBlocks();
-        syncCores(dt);
-        sfxUpdate(dt);
+        // Бюджет 11 мс физики на кадр: sim.advance сам режет шаги по цене шага
+        // и отбрасывает backlog — slow-motion вместо спирали смерти на слабом шаге.
+        // Мир спит (isIdle) — физика не считается вовсе, 0 мс.
+        sim.advance(dt, 11);
+        syncDirtyFromSim();
+        syncCoresMeshes();
       } catch (e) {
         // ошибка физики не останавливает рендер, но ВИДНА на экране — без гаданий
         console.error(e);
         setStickyErr('физика: ' + ((e && e.message) || e));
       }
-      stepMs += (performance.now() - t0 - stepMs) * 0.08;
-      // сторож: шаг дороже 1.2 c (слабое устройство) — облегчаем солвер,
-      // оседание идёт дольше, но приложение не «замерзает»
-      const lastStepMs = performance.now() - t0;
-      if (lastStepMs > 1200 && !solverEased) {
-        solverEased = true;
-        engine.setSolver(8);
-        toast('Облегчаю физику под это устройство…', 3000);
-      }
-    } else {
-      sfxUpdate(dt); // затихающий хвост звука без физики
     }
-    // тени пересчитываются только когда сцена живая; в покое — заморожены (экономия GPU)
-    renderer.shadowMap.needsUpdate = awakeBlocks > 0 || coresMoving;
+    sfxUpdate(dt);
+    // тени пересчитываются, только пока мир живой, и не чаще чем через кадр:
+    // у статичной башни карта не меняется, а в обвале лаг в кадр незаметен
+    renderer.shadowMap.needsUpdate = !sim.isIdle() && (frameNo++ & 1) === 0;
   }
 
   controls.update();
@@ -825,8 +627,8 @@ function animate() {
 
 function updateStats() {
   const lines = [
-    `${APP_VERSION} · ${fpsVal} FPS · Rapier · ${blocks.length} бл`,
-    `в движении: ${awakeBlocks} · физика: ${stepMs.toFixed(1)} мс · 💥 ${destroyed}`,
+    `${APP_VERSION} · ${fpsVal} FPS · Rapier · ${sim ? sim.count : 0} бл`,
+    `в движении: ${sim ? sim.awakeBlocks : 0} · физика: ${(sim ? sim.stepMsEma : 0).toFixed(1)} мс · 💥 ${sim ? sim.destroyed : 0}`,
   ];
   if (stickyErr) lines.push('⚠ ' + stickyErr);
   $('stats').textContent = lines.join('\n');
@@ -928,7 +730,7 @@ on('btnBuild', 'click', async () => {
   setLoading(true, 'Построение башни…');
   try {
     await nextFrame(); nextFrame();
-    rebuild();
+    await rebuild();
     setStickyErr('');
   } catch (e) {
     console.error(e);

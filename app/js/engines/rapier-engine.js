@@ -6,6 +6,9 @@ export default async function createRapierEngine() {
 
   let world = null;
   const OUT = { p: { x: 0, y: 0, z: 0 }, q: { x: 0, y: 0, z: 0, w: 1 } };
+  // переиспользуемые векторы обхода: без аллокаций на каждое тело (GC-давление на iOS)
+  const _TP = { x: 0, y: 0, z: 0 };
+  const _TQ = { x: 0, y: 0, z: 0, w: 1 };
 
   const api = {
     id: 'rapier',
@@ -18,8 +21,9 @@ export default async function createRapierEngine() {
       world = new R.World({ x: 0, y: -9.81, z: 0 });
       world.timestep = 1 / 60;
       api._acc = 0; // остаток аккумулятора прежнего мира новому не нужен
-      // жёсткий солвер: высокие стопки иначе «ползут» микродрожью и никогда не спят
-      world.integrationParameters.numSolverIterations = 12;
+      // базовый солвер; TowerSim после создания мира ставит свою норму
+      // (8, на больших башнях 7) — ×12 на устройстве стоит слишком дорого по кадру
+      world.integrationParameters.numSolverIterations = 8;
     },
 
     // сторож: при слишком дорогих шагах солвер можно облегчить на лету
@@ -101,18 +105,30 @@ export default async function createRapierEngine() {
       return n;
     },
 
+    // один шаг ровно 1/60 без аккумулятора: темп и бюджет кадров ведёт TowerSim (sim.js)
+    stepOnce() {
+      if (!world) return;
+      world.timestep = 1 / 60;
+      world.step();
+    },
+
     isSleeping(h) { return h.isSleeping(); },
 
     getVel(h) { return h.linvel(); },
+
+    // скорости в переиспользуемый объект out — без аллокаций в горячем цикле сна
+    getVelInto(h, out) { return h.linvel(out); },
+    getAngVelInto(h, out) { return h.angvel(out); },
 
     sleepBody(h) { h.sleep(); },
 
     wakeBody(h) { h.wakeUp(); },
 
     // обход ТОЛЬКО активных (не спящих) тел: O(движущиеся), а не O(все)
-    // cb(handle, p, q, body) — p/q переиспользуются rapier, читать сразу внутри cb
+    // cb(handle, p, q, body) — p/q ОДНИ объекты на весь обход: читать значения
+    // сразу внутри cb (в копии — Float32Array вызывающего), на потом не сохранять
     forActive(cb) {
-      world.forEachActiveRigidBody((b) => cb(b.handle, b.translation(), b.rotation(), b));
+      world.forEachActiveRigidBody((b) => cb(b.handle, b.translation(_TP), b.rotation(_TQ), b));
     },
 
     copyTransform(h) {
