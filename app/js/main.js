@@ -10,7 +10,7 @@ function on(id, ev, fn) {
   if (el) el.addEventListener(ev, fn);
   else console.warn('[tower] нет элемента #' + id + ' — пропускаю обработчик');
 }
-const APP_VERSION = 'v1.6.7';
+const APP_VERSION = 'v1.6.8';
 
 /* ================= параметры ================= */
 // 5000 доступны везде: гарантированный сон обеспечивает calm-сном (через 8 c
@@ -208,14 +208,25 @@ function ringRow(s) {
 }
 
 function layoutRing(n) {
-  const s = Math.round(clamp(Math.sqrt(n / 8.8), 4, 20));
-  const p = 4 * s - 4;
+  // высота ≤ ~26 слоёв (как у стены с v1.4.1): растущее кольцо иначе растёт вверх
+  // и «плывёт» под собственным весом. С ростом n растут ШИРИНА и ТОЛЩИНА стенок:
+  // одноблочная стенка длиной 49 м выгибается наружу (изгиб), двойная — стоит
+  const t = n > 800 ? 2 : 1; // толщина стенки в блоках: одноблочная длинная ледяная стенка ползёт
+  const s = Math.round(clamp(Math.ceil(n / (t === 2 ? 208 : 104)) + 1, 4, 56));
+  const pOuter = 4 * s - 4;
   const row = ringRow(s);
   const off = (s - 1) / 2;
+  const rowIn = t === 2 ? ringRow(Math.max(4, s - 2)) : null;
+  const offIn = (Math.max(4, s - 2) - 1) / 2;
+  const p = pOuter + (t === 2 ? 4 * Math.max(4, s - 2) - 4 : 0);
   const all = [];
   for (let l = 0; l < Math.ceil(n / p); l++) {
     const y = 0.5 + l;
-    for (const [ix, iz] of row) all.push({ x: (ix - off), y, z: (iz - off) });
+    // перевязка: нечётные слои сдвинуты на полблока — блок лежит на стыках
+    // двух нижних, а не точно столбиком (ровный столбик льда ползёт)
+    const sh = l % 2 ? 0.5 : 0;
+    for (const [ix, iz] of row) all.push({ x: ix - off + sh, y, z: iz - off + sh });
+    if (rowIn) for (const [ix, iz] of rowIn) all.push({ x: ix - offIn + sh, y, z: iz - offIn + sh });
   }
   return finishLayout(all, n);
 }
