@@ -10,7 +10,7 @@ function on(id, ev, fn) {
   if (el) el.addEventListener(ev, fn);
   else console.warn('[tower] нет элемента #' + id + ' — пропускаю обработчик');
 }
-const APP_VERSION = 'v1.6.9';
+const APP_VERSION = 'v1.7.0';
 
 /* ================= параметры ================= */
 // 5000 доступны везде: гарантированный сон обеспечивает calm-сном (через 8 c
@@ -186,6 +186,15 @@ function getCoreMat(id) {
   return coreMatCache[id];
 }
 
+// геометрия ядер кэшируется по радиусу: каждый выстрел больше не строит
+// новую сферу на ~1000 вершин (дробовик плодил 8 за выстрел)
+const coreGeoCache = new Map();
+function getCoreGeo(r) {
+  const k = Math.round(r * 1000);
+  if (!coreGeoCache.has(k)) coreGeoCache.set(k, new THREE.SphereGeometry(r, 36, 24));
+  return coreGeoCache.get(k);
+}
+
 /* ================= раскладки башен ================= */
 function finishLayout(all, n) {
   const pts = all.slice(0, n);
@@ -307,7 +316,7 @@ function aimPointers() {
 }
 
 function clearSceneObjects() {
-  for (const c of cores) { engine && engine.remove(c.h); scene.remove(c.mesh); c.mesh.geometry.dispose(); }
+  for (const c of cores) { engine && engine.remove(c.h); scene.remove(c.mesh); } // геометрия/материал ядер кэшированы
   cores = [];
   if (blockMesh) { scene.remove(blockMesh); blockMesh.dispose(); blockMesh = null; }
   blocks = [];
@@ -335,6 +344,12 @@ function rebuild() {
   const bm = BLOCK_MATS[params.bMat];
   blockMesh = new THREE.InstancedMesh(blockGeo, blockMat, layout.pts.length);
   blockMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  // поля частичной загрузки (эта сборка three читает их в updateBuffer)
+  {
+    const im = blockMesh.instanceMatrix;
+    if (!im.updateRanges) im.updateRanges = [];
+    if (!im.clearUpdateRanges) im.clearUpdateRanges = () => { im.updateRanges.length = 0; };
+  }
   blockMesh.castShadow = true;
   blockMesh.receiveShadow = true;
 
@@ -449,7 +464,7 @@ function makeCore(r, mass, speed, dir, dist) {
   const h = engine.addSphere(spawn.x, spawn.y, spawn.z, r, mass);
   engine.launch(h, dir.x * speed, dir.y * speed, dir.z * speed);
 
-  const mesh = new THREE.Mesh(new THREE.SphereGeometry(r, 36, 24), getCoreMat(params.cMat));
+  const mesh = new THREE.Mesh(getCoreGeo(r), getCoreMat(params.cMat));
   mesh.castShadow = true;
   mesh.position.copy(spawn);
   scene.add(mesh);
@@ -459,8 +474,7 @@ function makeCore(r, mass, speed, dir, dist) {
   if (cores.length > 14) {
     const old = cores.shift();
     engine.remove(old.h);
-    scene.remove(old.mesh);
-    old.mesh.geometry.dispose();
+    scene.remove(old.mesh); // геометрия кэширована — не dispose
   }
 }
 
@@ -622,6 +636,7 @@ function wakeNeighbors(i) {
 // обходим только АКТИВНЫЕ тела (Rapier сам знает, кто движется): O(движущиеся) вместо O(все блоки)
 function syncBlocks() {
   let awake = 0, updated = false;
+  let minI = Infinity, maxI = -Infinity; // диапазон изменённых инстансов (частичная загрузка)
   // calm-сон по СИМУЛЯЦИОННОМУ времени: через 12 сим-секунд после постройки/выстрела
   // принудительно засыпает всё, что почти покоится (v<1.2 м/с и не падает —
   // |vy|<0.3 отсекает блоки в полёте: их замораживать нельзя, повиснут в воздухе).
@@ -635,6 +650,8 @@ function syncBlocks() {
     _Q.set(q.x, q.y, q.z, q.w);
     _M.compose(_P, _Q, _S);
     blockMesh.setMatrixAt(i, _M);
+    if (i < minI) minI = i;
+    if (i > maxI) maxI = i;
     const o = i * 3;
     const dx = p.x - origPos[o], dy = p.y - origPos[o + 1], dz = p.z - origPos[o + 2];
     const disp2 = dx * dx + dy * dy + dz * dz;
@@ -656,7 +673,13 @@ function syncBlocks() {
     updated = true;
   });
   for (const b of toSleep) engine.sleepBody(b);
-  if (updated) blockMesh.instanceMatrix.needsUpdate = true;
+  if (updated && maxI >= 0) {
+    // частичная загрузка: на GPU уходит только изменённый диапазон матриц
+    // (полная загрузка 5000 инстансов — 320 КБ/кадр; при мелких событиях — сотни байт)
+    const im = blockMesh.instanceMatrix;
+    im.updateRanges.push({ start: minI * 16, count: (maxI - minI + 1) * 16 });
+    im.needsUpdate = true;
+  }
   awakeBlocks = awake;
 }
 
@@ -772,6 +795,7 @@ function animate() {
     fpsVal = Math.round(fpsFrames / fpsTime);
     fpsFrames = 0; fpsTime = 0;
     updateStats();
+    drsTick(fpsVal);
   }
 }
 
@@ -784,10 +808,27 @@ function updateStats() {
   $('stats').textContent = lines.join('\n');
 }
 
+/* динамическое разрешение (DRS): в разгар обвала GPU рисует в уменьшенном буфере,
+   потом качество возвращается. На iPhone это главный рычаг FPS в обвале */
+const RES_TIERS = [1, 0.85, 0.72, 0.6];
+let resTier = 0, drsCooldown = 0, drsLow = 0, drsHigh = 0;
+function applyRes() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  renderer.setPixelRatio(dpr * RES_TIERS[resTier]);
+  renderer.setSize(window.innerWidth, window.innerHeight, false);
+}
+function drsTick(fps) {
+  if (drsCooldown > 0) { drsCooldown--; return; }
+  if (fps < 33 && resTier < RES_TIERS.length - 1) {
+    if (++drsLow >= 2) { resTier++; drsLow = 0; drsHigh = 0; drsCooldown = 6; applyRes(); }
+  } else if (fps > 55 && resTier > 0) {
+    if (++drsHigh >= 3) { resTier--; drsLow = 0; drsHigh = 0; drsCooldown = 6; applyRes(); }
+  } else { drsLow = 0; drsHigh = 0; }
+}
+
 function resize() {
-  const w = window.innerWidth, h = window.innerHeight;
-  renderer.setSize(w, h, false);
-  camera.aspect = w / h;
+  applyRes();
+  camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   updateCrosshairPos();
 }
