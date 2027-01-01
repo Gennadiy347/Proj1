@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from '../lib/OrbitControls.js';
-import { TowerSim, BLOCK_MATS, CORE_MATS } from './sim.js?v=2.1.0';
-import { Sfx } from './sfx.js?v=2.1.0';
+import { TowerSim, BLOCK_MATS, CORE_MATS } from './sim.js?v=2.2.0';
+import { Sfx } from './sfx.js?v=2.2.0';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -12,7 +12,7 @@ function on(id, ev, fn) {
   if (el) el.addEventListener(ev, fn);
   else console.warn('[tower] нет элемента #' + id + ' — пропускаю обработчик');
 }
-const APP_VERSION = 'v2.1.0';
+const APP_VERSION = 'v2.2.0';
 
 /* ================= параметры ================= */
 // 5000 доступны везде: гарантированный сон обеспечивает calm-сном (через 8 c
@@ -468,7 +468,7 @@ async function initEngine() {
   switching = true;
   setLoading(true, 'Загрузка Rapier…');
   try {
-    // в SW прекэш лежит как ?v=2.1.0 (без буквы v) — следим, чтобы URL совпадал,
+    // в SW прекэш лежит как ?v=2.2.0 (без буквы v) — следим, чтобы URL совпадал,
     // иначе адаптер не найдётся в кэше при офлайн-запуске после обновления
     const mod = await import('./engines/rapier-engine.js?v=' + APP_VERSION.replace(/^v/, ''));
     engine = await mod.default();
@@ -513,9 +513,12 @@ function animate() {
       }
     }
     sfx.update(performance.now(), sim.awakeBlocks, sim.destroyed);
-    // тени пересчитываются, только пока мир живой, и не чаще чем через кадр:
-    // у статичной башни карта не меняется, а в обвале лаг в кадр незаметен
-    renderer.shadowMap.needsUpdate = !sim.isIdle() && (frameNo++ & 1) === 0;
+    // тени пересчитываются, только пока мир живой и не чаще чем через кадр;
+    // при дорогом шаге физики (обвал большой башни) — раз в 4 кадра: карта
+    // теней на 3800 инстансов не должна красть кадр у физики, лаг теней
+    // в хаосе незаметен, а на дешёвом шаге возвращаемся к каждому 2-му кадру
+    const shadowEvery = sim.stepMsEma > 30 ? 3 : 1;
+    renderer.shadowMap.needsUpdate = !sim.isIdle() && (frameNo++ & shadowEvery) === 0;
   }
 
   controls.update();
@@ -550,7 +553,7 @@ function updateStats() {
 
 /* динамическое разрешение (DRS): в разгар обвала GPU рисует в уменьшенном буфере,
    потом качество возвращается. На iPhone это главный рычаг FPS в обвале */
-const RES_TIERS = [1, 0.85, 0.72, 0.6];
+const RES_TIERS = [1, 0.85, 0.72, 0.6, 0.5];
 let resTier = 0, drsCooldown = 0, drsLow = 0, drsHigh = 0;
 function applyRes() {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -558,11 +561,11 @@ function applyRes() {
   renderer.setSize(window.innerWidth, window.innerHeight, false);
 }
 let shadowSmall = false;
-// на самой нижней ступени разрешения устройству тяжело и с тенями:
+// начиная с предпоследней ступени разрешения устройству тяжело и с тенями:
 // один раз урезаем карту 1024→512 (обратно не поднимаем — пересоздание карты
 // на ходу даёт видимый рывок, а на слабом железе она уже не понадобится)
 function maybeShrinkShadow() {
-  if (shadowSmall || resTier < RES_TIERS.length - 1) return;
+  if (shadowSmall || resTier < RES_TIERS.length - 2) return;
   shadowSmall = true;
   sun.shadow.mapSize.set(512, 512);
   if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
