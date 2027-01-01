@@ -106,9 +106,13 @@ export default async function createRapierEngine() {
     },
 
     // один шаг ровно 1/60 без аккумулятора: темп и бюджет кадров ведёт TowerSim (sim.js)
-    stepOnce() {
+    stepOnce() { api.stepDt(1 / 60); },
+
+    // шаг с заданным dt: микрошаги быстрого полёта ядра (150 м/с = 2.5 м за 1/60 —
+    // без дробления глубина проникновения выбрасывает блоки, см. TowerSim.stepOnce)
+    stepDt(dt) {
       if (!world) return;
-      world.timestep = 1 / 60;
+      world.timestep = dt;
       world.step();
     },
 

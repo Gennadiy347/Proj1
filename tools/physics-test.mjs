@@ -72,6 +72,61 @@ let fail = 0;
   console.log(`${problems.length ? 'FAIL' : 'OK  '} advance-планировщик (бюджет/отброс backlog)${problems.length ? ' :: ' + problems.join('; ') : ''}`);
 }
 
+// --- скорость 150 м/с: микрошаги TowerSim, туннелирование, выбросы блоков ---
+{
+  const speedShots = [
+    { tag: 'wolfram150 r.5 ring/stone800', shape: 'ring', mat: 'stone', n: 800, r: 0.5, cm: 'wolfram', needDestroyed: true },
+    { tag: 'iron150 r.14 wall/wood800', shape: 'wall', mat: 'wood', n: 800, r: 0.14, cm: 'iron', needDestroyed: false },
+    { tag: 'wood150 r.3 wall/ice800', shape: 'wall', mat: 'ice', n: 800, r: 0.3, cm: 'wood', needDestroyed: false },
+  ];
+  for (const sc of speedShots) {
+    const t0 = Date.now();
+    sim.build(sc.shape, sc.n, sc.mat);
+    settle(900);
+    const ty = Math.min(sim.height * 0.45, 6);
+    const from = [-(sim.extent + 16), ty + 1.5, 0];
+    const dl = Math.hypot(0 - from[0], ty - from[1], 0 - from[2]);
+    const { core } = sim.fireCore(sc.r, CORE_MATS[sc.cm].density, 150, from[0], from[1], from[2],
+      (0 - from[0]) / dl, (ty - from[1]) / dl, (0 - from[2]) / dl);
+    sim.onFire();
+    let steps = 0, minCoreY = Infinity;
+    while (steps < 2100 && !sim.isIdle()) {
+      sim.beginFrame(); sim.stepOnce(); steps++;
+      if (core.y < minCoreY) minCoreY = core.y;
+    }
+    const st = blockStats();
+    const problems = [];
+    if (!sim.isIdle()) problems.push('мир не спит после выстрела на 150');
+    if (sc.needDestroyed && sim.destroyed === 0) problems.push('ядро не разрушило башню');
+    if (minCoreY < sc.r * 0.5) problems.push(`ядро под полом minY=${minCoreY.toFixed(2)} (r=${sc.r})`);
+    if (st.underY > 0) problems.push(`блоков под полом: ${st.underY} minY=${st.minY.toFixed(2)}`);
+    if (st.maxD > 200) problems.push(`выброс блока на ${st.maxD.toFixed(0)} м`);
+    if (problems.length) fail++;
+    console.log(`${problems.length ? 'FAIL' : 'OK  '} speed150 ${sc.tag}: steps=${steps} разрушено=${sim.destroyed} coreMinY=${minCoreY.toFixed(2)} maxDisp=${st.maxD.toFixed(1)} (${((Date.now() - t0) / 1000).toFixed(1)}с)${problems.length ? ' :: ' + problems.join('; ') : ''}`);
+  }
+  // пуля на 150 м/с в землю мимо башни: не должна провалиться под плиту
+  {
+    const t0 = Date.now();
+    sim.build('ring', 100, 'wood');
+    settle(900);
+    const dl = Math.hypot(10, -12, 0);
+    const { core } = sim.fireCore(0.14, CORE_MATS.iron.density, 150, 0, 12, 0, 10 / dl, -12 / dl, 0);
+    sim.onFire();
+    let steps = 0, minCoreY = Infinity;
+    while (steps < 2100 && !sim.isIdle()) {
+      sim.beginFrame(); sim.stepOnce(); steps++;
+      if (core.y < minCoreY) minCoreY = core.y;
+    }
+    const st = blockStats();
+    const problems = [];
+    if (!sim.isIdle()) problems.push('мир не спит');
+    if (minCoreY < 0.02) problems.push(`пуля под полом minY=${minCoreY.toFixed(2)}`);
+    if (st.underY > 0) problems.push(`блоков под полом: ${st.underY}`);
+    if (problems.length) fail++;
+    console.log(`${problems.length ? 'FAIL' : 'OK  '} speed150 iron150 r.14 -> земля: steps=${steps} coreMinY=${minCoreY.toFixed(2)} (${((Date.now() - t0) / 1000).toFixed(1)}с)${problems.length ? ' :: ' + problems.join('; ') : ''}`);
+  }
+}
+
 const cases = [];
 for (const shape of ['ring', 'solid', 'pyramid', 'wall'])
   for (const mat of ['wood', 'stone', 'ice'])
