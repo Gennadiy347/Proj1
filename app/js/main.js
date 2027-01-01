@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from '../lib/OrbitControls.js';
-import { TowerSim, BLOCK_MATS, CORE_MATS } from './sim.js?v=2.0.1';
-import { Sfx } from './sfx.js?v=2.0.1';
+import { TowerSim, BLOCK_MATS, CORE_MATS } from './sim.js?v=2.1.0';
+import { Sfx } from './sfx.js?v=2.1.0';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -12,7 +12,7 @@ function on(id, ev, fn) {
   if (el) el.addEventListener(ev, fn);
   else console.warn('[tower] нет элемента #' + id + ' — пропускаю обработчик');
 }
-const APP_VERSION = 'v2.0.1';
+const APP_VERSION = 'v2.1.0';
 
 /* ================= параметры ================= */
 // 5000 доступны везде: гарантированный сон обеспечивает calm-сном (через 8 c
@@ -51,7 +51,7 @@ params.sound = params.sound !== false;
 if (!Number.isFinite(params.blocks)) params.blocks = 800;
 params.blocks = clamp(Math.round(params.blocks / 100) * 100, 100, BLOCKS_MAX);
 if (!Number.isFinite(params.coreR) || params.coreR < 0.3 || params.coreR > 1.5) params.coreR = 0.5;
-if (!Number.isFinite(params.speed) || params.speed < 15 || params.speed > 80) params.speed = 40;
+if (!Number.isFinite(params.speed) || params.speed < 15 || params.speed > 150) params.speed = 40;
 
 function saveParams() { try { localStorage.setItem('towerParams', JSON.stringify(params)); } catch (e) { /* ignore */ } }
 
@@ -468,7 +468,7 @@ async function initEngine() {
   switching = true;
   setLoading(true, 'Загрузка Rapier…');
   try {
-    // в SW прекэш лежит как ?v=2.0.1 (без буквы v) — следим, чтобы URL совпадал,
+    // в SW прекэш лежит как ?v=2.1.0 (без буквы v) — следим, чтобы URL совпадал,
     // иначе адаптер не найдётся в кэше при офлайн-запуске после обновления
     const mod = await import('./engines/rapier-engine.js?v=' + APP_VERSION.replace(/^v/, ''));
     engine = await mod.default();
@@ -557,10 +557,22 @@ function applyRes() {
   renderer.setPixelRatio(dpr * RES_TIERS[resTier]);
   renderer.setSize(window.innerWidth, window.innerHeight, false);
 }
+let shadowSmall = false;
+// на самой нижней ступени разрешения устройству тяжело и с тенями:
+// один раз урезаем карту 1024→512 (обратно не поднимаем — пересоздание карты
+// на ходу даёт видимый рывок, а на слабом железе она уже не понадобится)
+function maybeShrinkShadow() {
+  if (shadowSmall || resTier < RES_TIERS.length - 1) return;
+  shadowSmall = true;
+  sun.shadow.mapSize.set(512, 512);
+  if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
+  renderer.shadowMap.needsUpdate = true;
+}
+
 function drsTick(fps) {
   if (drsCooldown > 0) { drsCooldown--; return; }
   if (fps < 33 && resTier < RES_TIERS.length - 1) {
-    if (++drsLow >= 2) { resTier++; drsLow = 0; drsHigh = 0; drsCooldown = 6; applyRes(); }
+    if (++drsLow >= 2) { resTier++; drsLow = 0; drsHigh = 0; drsCooldown = 6; applyRes(); maybeShrinkShadow(); }
   } else if (fps > 55 && resTier > 0) {
     if (++drsHigh >= 3) { resTier--; drsLow = 0; drsHigh = 0; drsCooldown = 6; applyRes(); }
   } else { drsLow = 0; drsHigh = 0; }

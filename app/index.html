@@ -13,7 +13,7 @@
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" href="./icons/icon-192.png" sizes="192x192">
 <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
-<link rel="stylesheet" href="./css/style.css?v=2.0.1">
+<link rel="stylesheet" href="./css/style.css?v=2.1.0">
 </head>
 <body>
 <canvas id="scene"></canvas>
@@ -47,7 +47,7 @@
 
   <div class="row">
     <div class="row-label">Скорость ядра <b id="vSpeed">40 м/с</b></div>
-    <input id="rSpeed" type="range" min="15" max="80" step="5" value="40" inputmode="none" data-unit=" м/с">
+    <input id="rSpeed" type="range" min="15" max="150" step="5" value="40" inputmode="none" data-unit=" м/с">
   </div>
 
   <div class="row-label">Конфигурация башни</div>
@@ -104,7 +104,7 @@
   }
 }
 </script>
-<script type="module" src="./js/main.js?v=2.0.1"></script>
+<script type="module" src="./js/main.js?v=2.1.0"></script>
 <script>
 window.__towerBooted = false;
 if ('serviceWorker' in navigator) {

@@ -14,8 +14,14 @@
 //      как остров Rapier. Индивидуальный сон тел внутри активного острова
 //      ОПАСЕН (проверено: стопка тонет сквозь землю — Trial B в лаборатории),
 //      поэтому по одному тела не усыпляем никогда.
-//   3. Солвер ×12 дорог на устройстве. База ×8 (×7 на >2500 блоков), при
-//      дорогом шаге итерации облегчаются автоматически до ×5.
+//   3. Солвер ×12 дорог на устройстве. Итерации адаптивные по числу активных
+//      тел: >2500 — ×6, >1000 — ×7, >300 — ×8, мало активных — ×10; при
+//      стабильно дорогом шаге минус ещё до пола ×5.
+//   4. На 150 м/с ядро пролетает 2.5 м за шаг: CCD контакт ловит, но глубина
+//      проникновения выбрасывает блоки (лаборатория: блок улетал на −3000 м
+//      и держал мир вечно бодрым). Быстрый полёт дробится на микрошаги
+//      (≤0.35 м за микрошаг, до 8): выброс блока падает с 760 м до ~58 м —
+//      правдоподобные обломки. Плюс страховка от блоков за пределами мира.
 
 export const STEP = 1 / 60;
 
@@ -149,6 +155,9 @@ const STEP_MOVE2 = 4e-4;     // >2 см за шаг ≈ >1.2 м/с — быст�
 // будить, чтобы солвер его вытолкнул (случается при зажатии ядром у земли).
 const SUNK_TIER_Y = 0.40;
 const SUNK_WAKE_Y = 0.34;
+// микрошаги быстрого ядра: не дальше MICRO_TRAVEL метров за один подшаг
+const MICRO_TRAVEL = 0.35;
+const MICRO_MAX = 8;
 
 const WAKE_DISP2 = 0.12;     // сдвиг от дома >0.35 м — потеря опоры
 const WAKE_PROGRESS2 = 0.12; // новые события — только если сдвинулся ещё дальше
@@ -194,6 +203,7 @@ export class TowerSim {
     this._stepsSinceFire = 0;  // шаги с постройки/последнего ядра (для яруса 2)
     this._stepsSinceBuild = 0;
     this._warm = 0;            // прогрев EMA цены шага (первые шаги — JIT/контакты)
+    this._lastActive = 0;      // активных тел на прошлом шаге (адаптивный солвер)
   }
 
   isIdle() {
@@ -214,7 +224,7 @@ export class TowerSim {
     const layout = (LAYOUTS[shape] || layoutRing)(n);
     const count = layout.pts.length;
 
-    this.solverIters = count > 2500 ? 7 : 8;
+    this.solverIters = count > 2500 ? 6 : 8;
     e.setSolver(this.solverIters);
     e.addGround(0, -1, 0, 800, 1, 800);
 
@@ -263,6 +273,7 @@ export class TowerSim {
     this._stepsSinceFire = 0;
     this._stepsSinceBuild = 0;
     this._warm = 0;
+    this._lastActive = 0;
     this.beginFrame();
     return layout;
   }
@@ -303,20 +314,41 @@ export class TowerSim {
   // один фиксированный шаг 1/60 + вся книжняя логика (сон, будилка, счётчик, ядра)
   stepOnce() {
     const e = this.engine;
+    // микрошаги быстрого ядра: на 150 м/с шаг 1/60 — это 2.5 м пролёта, глубина
+    // проникновения за такой шаг выбрасывает блоки. Делим шаг так, чтобы ядро
+    // проходило ≤MICRO_TRAVEL м за подшаг (книжняя логика ниже — раз за полный шаг).
+    let micros = 1;
+    for (const c of this.cores) {
+      if (e.isSleeping(c.h)) continue;
+      const v = e.getVelInto(c.h, _V);
+      const n = Math.ceil(Math.hypot(v.x, v.y, v.z) * STEP / MICRO_TRAVEL);
+      if (n > micros) micros = n;
+    }
+    if (micros > MICRO_MAX) micros = MICRO_MAX;
     const t0 = performance.now();
-    e.stepOnce();
+    if (micros === 1) e.stepOnce();
+    else {
+      const mdt = STEP / micros;
+      for (let k = 0; k < micros; k++) e.stepDt(mdt);
+    }
     const took = performance.now() - t0;
     this._stepsSinceFire++;
     this._stepsSinceBuild++;
     // EMA цены шага: первые шаги — прогрев JIT/контактов, их в среднее не тащим
     if (this._warm < 5) { this.stepMsEma = took; this._warm++; }
     else this.stepMsEma += (took - this.stepMsEma) * 0.12;
-    // сторож солвера: шаг стабильно дороже 30 мс — облегчаем итерации (до ×5)
+    // адаптивный солвер по числу активных тел (проверяется раз в 60 шагов):
+    // много активных — дешевле итерации; мало — дороже, удар и финал обвала
+    // считаются аккуратнее. Стабильно дорогой шаг — штраф до пола ×5.
     if (--this._solverCool <= 0) {
       this._solverCool = 60;
-      if (this._stepsSinceBuild > 30 && this.stepMsEma > 30 && this.solverIters > 5) {
-        this.solverIters--;
-        e.setSolver(this.solverIters);
+      if (this._stepsSinceBuild > 30 && this._lastActive > 0) {
+        let want = this._lastActive > 2500 ? 6 : this._lastActive > 1000 ? 7 : this._lastActive > 300 ? 8 : 10;
+        if (this.stepMsEma > 30) want = Math.max(5, want - 2);
+        if (want !== this.solverIters) {
+          this.solverIters = want;
+          e.setSolver(want);
+        }
       }
     }
 
@@ -430,15 +462,23 @@ export class TowerSim {
     for (let k = 0; k < sleepQueue.length; k++) e.sleepBody(sleepQueue[k]);
 
     this.awakeBlocks = Math.max(0, active - sleptBlocks);
-    // вжатый в пол спящий блок — будим (солвер вытолкнет); awakeBlocks честно
-    // пересчитается на следующем шаге, сейчас лишь не даём миру уснуть мимо него
+    this._lastActive = active;
+    // страховки по сохранённым позициям: вжатый в пол спящий блок — будим
+    // (солвер вытолкнет); блок под плитой земли или за миром (выброс солвером
+    // на большой скорости ядра) — переносим на поверхность у края карты, иначе
+    // падает вечно и держит мир активным. awakeBlocks честно пересчитается
+    // на следующем шаге; здесь лишь не даём миру уснуть мимо этих блоков.
     for (let i = 0; i < this.count; i++) {
-      if (pos[i * 3 + 1] < SUNK_WAKE_Y) {
-        const b = this.blocks[i];
-        if (b && e.isSleeping(b.h)) {
-          e.wakeBody(b.h);
-          if (this.awakeBlocks === 0) this.awakeBlocks = 1;
-        }
+      const o = i * 3;
+      const y = pos[o + 1];
+      const b = this.blocks[i];
+      if (!b) continue;
+      if (y < -2.5 || Math.abs(pos[o]) > 850 || Math.abs(pos[o + 2]) > 850) {
+        e.teleport(b.h, clamp(pos[o], -700, 700), 0.55, clamp(pos[o + 2], -700, 700));
+        if (this.awakeBlocks === 0) this.awakeBlocks = 1;
+      } else if (y < SUNK_WAKE_Y && e.isSleeping(b.h)) {
+        e.wakeBody(b.h);
+        if (this.awakeBlocks === 0) this.awakeBlocks = 1;
       }
     }
     this.coresMoving = false;
