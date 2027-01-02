@@ -51,7 +51,7 @@ export const BLOCK_MATS = {
 };
 
 // коды материалов кусков (для хрупкости и цвета): 0 — материал постройки, далее по BLOCK_MATS
-const MAT_CODE = { wood: 1, stone: 2, ice: 3, glass: 4 };
+export const MAT_CODE = { wood: 1, stone: 2, ice: 3, glass: 4 };
 export const CORE_MATS = {
   iron:    { label: 'Чугун',    density: 7800 },
   wolfram: { label: 'Вольфрам', density: 19300 },
@@ -583,6 +583,69 @@ function layoutTemple(variant) {
   return finishLayout(all, Infinity);
 }
 
+
+// Шпиль/маяк (v2.8.0): высокая ступенчатая башня из кубиков 1×1×1 (сплошная
+// укладка, как пирамида-ступени, — доказанно устойчива), наверху стеклянный
+// финиш-кубик. Сужается ступенями каждые ~2 слоя.
+function spirePieces(all, cx, cz, layers, w0, mat) {
+  const P = (x, y, z, m) =>
+    all.push({ x: x + cx, y, z: z + cz, hx: 0.5, hy: 0.5, hz: 0.5, mat: m || mat || null, wedge: false, rotY: 0 });
+  for (let l = 0; l < layers; l++) {
+    const w = Math.max(2, Math.round(w0 - l * 0.42));
+    const offs = [];
+    for (let k = 0; k < w; k++) offs.push(k - (w - 1) / 2);
+    for (const ox of offs) for (const oz of offs) P(ox, 0.5 + l, oz);
+  }
+  P(0, layers + 0.5, 0, 'glass'); // финиш-кубик — всегда стекло
+}
+
+function layoutSpire(variant) {
+  const all = [];
+  if (variant === 0) spirePieces(all, 0, 0, 13, 7, null);       // Маяк
+  else if (variant === 1) spirePieces(all, 0, 0, 17, 6, null);  // Шпиль: выше, уже
+  else if (variant === 2) spirePieces(all, 0, 0, 8, 7, null);   // Башенка
+  else if (variant === 3) { // Двойной маяк + стена между основаниями
+    spirePieces(all, -6.5, 0, 11, 6, null);
+    spirePieces(all, 6.5, 0, 11, 6, null);
+    for (let x = -3.5; x <= 3.5; x += 1)
+      for (let l = 0; l < 3; l++)
+        all.push({ x, y: 0.5 + l, z: 0, hx: 0.5, hy: 0.5, hz: 0.5, mat: null, wedge: false, rotY: 0 });
+  } else spirePieces(all, 0, 0, 13, 7, 'glass'); // Стеклянный шпиль: весь из стекла
+  return finishLayout(all, Infinity);
+}
+
+// Мост (v2.8.0): массивные пирсы из плит, балки пролёта на капителях,
+// настил из досок, парапет со стойками и поручнем. Однородный (материал
+// игрока) — пролёт обрушивается эффектно при выбивании пирса.
+function bridgePieces(all, span, pierH, midPier) {
+  const P = (x, y, z, hx, hy, hz) =>
+    all.push({ x, y, z, hx, hy, hz, mat: null, wedge: false, rotY: 0 });
+  const pierXs = midPier ? [-span / 2, 0, span / 2] : [-span / 2, span / 2];
+  for (const px of pierXs) {
+    for (let l = 0; l < pierH; l++) P(px, 0.5 + l, 0, 1.5, 0.5, 2.5);
+    P(px, pierH + 0.5, 0, 2, 0.5, 3); // капитель
+  }
+  const beamY = pierH + 1.5, plankY = beamY + 0.75;
+  for (const bz of [-1.75, 0, 1.75]) P(0, beamY, bz, span / 2 + 2, 0.5, 0.75);
+  for (let x = -span / 2 - 1.5; x <= span / 2 + 1.5; x += 1.5)
+    P(x, plankY + 0.25, 0, 0.75, 0.25, 2.75);
+  const postTop = plankY + 0.5 + 1.0;
+  for (let x = -span / 2 - 1.5; x <= span / 2 + 1.5; x += 2)
+    for (const pz of [-2.5, 2.5]) P(x, plankY + 1.0, pz, 0.25, 0.5, 0.25);
+  P(0, postTop + 0.25, -2.5, span / 2 + 1.5, 0.25, 0.25);
+  P(0, postTop + 0.25, 2.5, span / 2 + 1.5, 0.25, 0.25);
+}
+
+function layoutBridge(variant) {
+  const all = [];
+  if (variant === 0) bridgePieces(all, 8, 3, false);       // Мостик
+  else if (variant === 1) bridgePieces(all, 12, 4, false); // Мост
+  else if (variant === 2) bridgePieces(all, 16, 5, false); // Длинный мост
+  else if (variant === 3) bridgePieces(all, 16, 5, true);  // Трёхпролётный
+  else bridgePieces(all, 20, 6, true);                     // Мост XL
+  return finishLayout(all, Infinity);
+}
+
 export const PRESETS = {
   ring: [
     { name: 'Кружок', n: 200 },
@@ -640,6 +703,20 @@ export const PRESETS = {
     { name: 'Храмовое небо', n: 0, gen: 'temple', variant: 3 },
     { name: 'Акрополь', n: 0, gen: 'temple', variant: 4 },
   ],
+  spire: [ // маяки и шпили с стеклянным финишем (v2.8.0)
+    { name: 'Маяк', n: 0, gen: 'spire', variant: 0 },
+    { name: 'Шпиль', n: 0, gen: 'spire', variant: 1 },
+    { name: 'Башенка', n: 0, gen: 'spire', variant: 2 },
+    { name: 'Двойной маяк', n: 0, gen: 'spire', variant: 3 },
+    { name: 'Стеклянный шпиль', n: 0, gen: 'spire', variant: 4, combo: true },
+  ],
+  bridge: [ // мосты на пирсах с настилом и парапетом (v2.8.0)
+    { name: 'Мостик', n: 0, gen: 'bridge', variant: 0 },
+    { name: 'Мост', n: 0, gen: 'bridge', variant: 1 },
+    { name: 'Длинный мост', n: 0, gen: 'bridge', variant: 2 },
+    { name: 'Трёхпролётный', n: 0, gen: 'bridge', variant: 3 },
+    { name: 'Мост XL', n: 0, gen: 'bridge', variant: 4 },
+  ],
   twin: [ // несколько комбо-замков рядом + колодец-донжон между ними
     { name: 'Двойной замок', n: 0, gen: 'twin', variant: 0 , combo: true },
     { name: 'Двойной замок+', n: 0, gen: 'twin', variant: 1 , combo: true },
@@ -662,6 +739,8 @@ const PRESET_GENS = {
   jenga: (n, p) => layoutJenga(n, p.opts || {}),
   hut: (n, p) => layoutHut(p.variant ?? 0),
   temple: (n, p) => layoutTemple(p.variant ?? 0),
+  spire: (n, p) => layoutSpire(p.variant ?? 0),
+  bridge: (n, p) => layoutBridge(p.variant ?? 0),
   twin: (n, p) => layoutTwin(p.variant ?? 0),
 };
 
