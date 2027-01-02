@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from '../lib/OrbitControls.js';
-import { TowerSim, BLOCK_MATS, CORE_MATS, PRESETS, presetPieceCount, presetComposition } from './sim.js?v=2.7.0';
-import { Sfx } from './sfx.js?v=2.7.0';
+import { TowerSim, BLOCK_MATS, CORE_MATS, PRESETS, presetPieceCount, presetComposition } from './sim.js?v=2.7.1';
+import { Sfx } from './sfx.js?v=2.7.1';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -12,7 +12,7 @@ function on(id, ev, fn) {
   if (el) el.addEventListener(ev, fn);
   else console.warn('[tower] нет элемента #' + id + ' — пропускаю обработчик');
 }
-const APP_VERSION = 'v2.7.0';
+const APP_VERSION = 'v2.7.1';
 
 /* ================= параметры ================= */
 // Количество блоков больше не задаётся ползунком: у каждого типа строения
@@ -152,7 +152,7 @@ let blockMesh = null;
 let wedgeMesh = null;          // треугольные призмы — отдельный InstancedMesh
 let pieceToWedge = null;       // индекс куска -> слот в wedgeMesh (или -1)
 let built = false;
-let barrelMode = false;        // режим бочек с порохом (v2.7.0)
+let barrelMode = false;        // режим бочек с порохом (v2.7.1)
 const barrels = [];            // { h, mesh } — тела живут в Rapier-мире sim
 const BARREL_MAX = 24;
 let towerH = 10, towerExtent = 8;
@@ -166,7 +166,7 @@ const AIM_GRAB_R = 60;        // радиус захвата, px
 
 const blockGeo = new THREE.BoxGeometry(0.97, 0.97, 0.97);
 
-// Клин-призма (v2.7.0): основание — прямоугольник ±0.485, конёк вдоль X на
+// Клин-призма (v2.7.1): основание — прямоугольник ±0.485, конёк вдоль X на
 // высоте +0.485 при z=0. Совпадает с коллайдером sim.addWedge (масштаб инстанса
 // half*2/0.97 ставит вершину конька ровно на +hy). Грани вручную, без индекса.
 const wedgeGeo = (() => {
@@ -541,7 +541,7 @@ function syncCoresMeshes() {
 }
 
 
-/* ================= бочки с порохом (v2.7.0) ================= */
+/* ================= бочки с порохом (v2.7.1) ================= */
 // Отдельный режим: тапом по земле ставим бочки (тела Rapier в мире sim),
 // кнопка «ВЗРЫВ» подрывает их с цепной реакцией. Импульсы взрыва будят мир
 // через sim.explodeAt; летящие бочки толкают соседние своим импульсом здесь.
@@ -658,7 +658,7 @@ function barrelTaps() {
 const _groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 
 
-/* ================= кампания «Осада» (v2.7.0) ================= */
+/* ================= кампания «Осада» (v2.7.1) ================= */
 // Уровни-штурмы на том же TowerSim: цель (разрушь % / урони донжон / пробей
 // стену / взорви склад), лимит выстрелов, ветер (боковое ускорение ядер),
 // звёзды за экономность, разблокировка следующего уровня. Прогресс —
@@ -695,9 +695,17 @@ let siegeProgress = { unlocked: 0, stars: {} };
 try {
   const sp = JSON.parse(localStorage.getItem('towerSiege') || '{}');
   if (sp && typeof sp.unlocked === 'number') {
+    const stars = sp.stars || {};
+    // миграция v2.6→v2.7: старый unlocked был зажат длиной старой кампании (12);
+    // если уровень отмечен звёздами — следующий обязан быть открыт
+    let maxStarred = -1;
+    for (const k of Object.keys(stars)) {
+      const n = +k;
+      if (Number.isInteger(n) && stars[k] > 0 && n > maxStarred) maxStarred = n;
+    }
     siegeProgress = {
-      unlocked: Math.min(SIEGE_LEVELS.length - 1, Math.max(0, sp.unlocked | 0)),
-      stars: sp.stars || {},
+      unlocked: Math.min(SIEGE_LEVELS.length - 1, Math.max(0, sp.unlocked | 0, maxStarred + 1)),
+      stars,
     };
   }
 } catch (e) { /* по умолчанию */ }
@@ -718,10 +726,10 @@ function renderSiegeLevels() {
   if (!box) return;
   box.innerHTML = '';
   SIEGE_LEVELS.forEach((L, i) => {
-    const locked = i > siegeProgress.unlocked;
+    const stars = siegeProgress.stars[i] || 0;
+    const locked = i > siegeProgress.unlocked && !stars; // пройденный уровень не запираем никогда
     const b = document.createElement('button');
     b.className = 'shp' + (locked ? ' locked' : '') + (i === selectedLevel ? ' active' : '');
-    const stars = siegeProgress.stars[i] || 0;
     b.innerHTML = locked
       ? `🔒 ${i + 1}. ${L.name}`
       : `${i + 1}. ${L.name}<br><span class="stars">${'★'.repeat(stars)}${'☆'.repeat(3 - stars)}</span>`;
@@ -885,7 +893,7 @@ function checkCoreBarrels() {
 }
 
 
-/* ================= маячок цели и пунктир траектории (v2.7.0) ================= */
+/* ================= маячок цели и пунктир траектории (v2.7.1) ================= */
 const beacon = new THREE.Mesh(
   new THREE.TorusGeometry(1.2, 0.09, 10, 36),
   new THREE.MeshBasicMaterial({ color: 0xffc93c }),
@@ -933,7 +941,7 @@ function updateTrajectory() {
   trajGeo.attributes.position.needsUpdate = true;
 }
 
-/* ================= пыль и вспышки (v2.7.0) ================= */
+/* ================= пыль и вспышки (v2.7.1) ================= */
 const DUST_MAX = 900;
 const dustPos = new Float32Array(DUST_MAX * 3);
 const dustCol = new Float32Array(DUST_MAX * 3);
@@ -1043,7 +1051,7 @@ async function initEngine() {
   switching = true;
   setLoading(true, 'Загрузка Rapier…');
   try {
-    // в SW прекэш лежит как ?v=2.7.0 (без буквы v) — следим, чтобы URL совпадал,
+    // в SW прекэш лежит как ?v=2.7.1 (без буквы v) — следим, чтобы URL совпадал,
     // иначе адаптер не найдётся в кэше при офлайн-запуске после обновления
     const mod = await import('./engines/rapier-engine.js?v=' + APP_VERSION.replace(/^v/, ''));
     engine = await mod.default();
