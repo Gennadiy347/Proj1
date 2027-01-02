@@ -100,13 +100,13 @@ function layoutRing(n) {
   return finishLayout(all, n);
 }
 
-function layoutSolid(n) {
-  // высота ≤ 17 слоёв (сплошная 26 слоёв льда «плывёт» — 5000/5000 в движении);
-  // с ростом n растёт основание s
-  const s = Math.round(clamp(Math.ceil(Math.sqrt(n / 17)), 4, 20));
+function layoutSolid(n, layersCap = 17) {
+  // высота ≤ layersCap слоёв (сплошная 26 слоёв льда «плывёт» — 5000/5000 в движении);
+  // с ростом n растёт основание s. Вариант «Плита» — layersCap=6: широкое и низкое.
+  const s = Math.round(clamp(Math.ceil(Math.sqrt(n / layersCap)), 4, 32));
   const off = (s - 1) / 2;
   const all = [];
-  for (let l = 0; l < Math.ceil(n / (s * s)); l++) {
+  for (let l = 0; l < Math.min(layersCap, Math.ceil(n / (s * s))); l++) {
     const y = 0.5 + l;
     for (let i = 0; i < s; i++)
       for (let j = 0; j < s; j++)
@@ -115,13 +115,14 @@ function layoutSolid(n) {
   return finishLayout(all, n);
 }
 
-function layoutPyramid(n) {
+function layoutPyramid(n, stepEvery = 1) {
   // сумма s^2 от вершины к базе ≈ S^3/3 → S ≈ cubert(3n)
+  // stepEvery=2 (вариант «Ступени»): размер убывает раз в два слоя — широкие террасы
   const S = Math.round(clamp(Math.cbrt(3 * n), 5, 28));
   const all = [];
   let l = 0;
   while (all.length < n) {
-    const s = Math.max(4, S - l);
+    const s = Math.max(4, S - Math.floor(l / stepEvery));
     const off = (s - 1) / 2;
     for (let i = 0; i < s; i++)
       for (let j = 0; j < s; j++)
@@ -150,26 +151,74 @@ function layoutWall(n) {
   return finishLayout(all, n);
 }
 
+// Круг (v2.4.0): кольцо из кубиков по окружности (центры на целой сетке,
+// колонки вертикальные — устойчивость как у квадратного кольца).
+function layoutCircle(n) {
+  const t = n > 800 ? 2 : 1;
+  const cellsOf = (R) => {
+    const set = new Set();
+    const steps = Math.max(16, Math.ceil(2 * Math.PI * R * 2));
+    for (let i = 0; i < steps; i++) {
+      const a = (i / steps) * Math.PI * 2;
+      set.add(Math.round(R * Math.cos(a)) + ',' + Math.round(R * Math.sin(a)));
+    }
+    return set;
+  };
+  const R = Math.round(clamp(Math.ceil(Math.sqrt(n / (17 * 8 * t))) + 1, 3, 40));
+  const ringCells = new Set();
+  for (const RR of (t === 2 ? [R, R - 1] : [R])) for (const k of cellsOf(RR)) ringCells.add(k);
+  const layer = [...ringCells].map((k) => { const [x, z] = k.split(',').map(Number); return { x, z }; });
+  const layers = Math.min(17, Math.ceil(n / layer.length));
+  const all = [];
+  for (let l = 0; l < layers; l++) for (const p of layer) all.push({ x: p.x, y: 0.5 + l, z: p.z });
+  return finishLayout(all, n);
+}
+
+// Лестница (v2.4.0): стена, где высота колонок убывает от одного конца к
+// другому (ступени). Колонки — ровно, блок над блоком, толщина 2 как у стены.
+function layoutWallStairs(n) {
+  const W = Math.round(clamp(Math.sqrt(n), 6, 64));
+  const H1 = Math.round(clamp(Math.round(n / W) - 1, 4, 26));
+  const all = [];
+  for (let j = 0; j < W; j++) {
+    const h = Math.max(1, Math.round(H1 * (1 - j / W)));
+    const z = j - (W - 1) / 2;
+    for (let l = 0; l < h; l++) {
+      all.push({ x: -0.5, y: 0.5 + l, z }, { x: 0.5, y: 0.5 + l, z });
+    }
+  }
+  return finishLayout(all, n);
+}
+
 // Дженга (v2.3.0): башня из балок разной длины. Каждый слой — квадрат s×s,
 // выложенный балками вдоль одной оси (сегменты длиной 3/2/1 со сдвигом по
 // слоям, как кирпичная кладка), следующий слой — поперёк. Балки опираются на
 // перекрестья ниже по всей длине. Элементов ~n/3 при том же объёме: физика
 // кратно дешевле кубической башни того же размера.
-function layoutJenga(n) {
-  const s = Math.round(clamp(Math.ceil(Math.sqrt(n / 17)), 3, 16));
-  const layers = Math.min(17, Math.ceil(n / (s * s)));
-  const off = (s - 1) / 2;
+function layoutJenga(n, opts = {}) {
+  // opts: {sx, sz, layersCap} — варианты «Широкая» (прямоугольное основание,
+  // мало слоёв) и «Высокая» (узко, слоёв больше квадратных 17 — проверено тестом).
+  const layersCap = opts.layersCap ?? 17;
+  let sx = opts.sx, sz = opts.sz;
+  if (!sx || !sz) {
+    const s = Math.round(clamp(Math.ceil(Math.sqrt(n / layersCap)), 3, 16));
+    sx = s; sz = s;
+  }
+  const layers = Math.min(layersCap, Math.ceil(n / (sx * sz)));
   const all = [];
   for (let l = 0; l < layers; l++) {
     const y = 0.5 + l;
     const alongX = l % 2 === 0;
-    for (let row = 0; row < s; row++) {
+    const lenSide = alongX ? sx : sz;   // длина ряда балок
+    const rows = alongX ? sz : sx;      // число рядов в слое
+    const off = (rows - 1) / 2;
+    for (let row = 0; row < rows; row++) {
       const c = row - off;
-      let pos = -s / 2;
+      let pos = -lenSide / 2;
       let seg = 0;
-      while (pos < s / 2 - 1e-9) {
+      while (pos < lenSide / 2 - 1e-9) {
         let len = 3 - ((seg + row + l) % 3 === 2 ? 1 : 0); // 3,3,2,3,3,2… со сдвигом
-        const remain = s / 2 - pos;
+        const remain = lenSide / 2 - pos;
         if (len > remain) len = remain;
         if (remain - len > 0 && remain - len < 1) len = remain; // без осколков <1 м
         const cen = pos + len / 2;
@@ -187,7 +236,17 @@ function layoutJenga(n) {
 // угловые столбы 1×2×1, ворота с балкой-перемычкой, зубцы-кубики сверху,
 // в центре — донжон из плит 2×1×2 со ступенчатой крышей. Масштаб растёт с n,
 // число элементов при этом в разы меньше кубического аналога (потолок 2000).
-function layoutCastle(n) {
+function layoutCastle(n, style = 1) {
+  // стили замков (v2.4.0): 0 «Домик» — классика в миниатюре; 1 «Замок»/«Двубашенный»
+  // база; 2 — с двумя внутренними башнями; 3 «Крепость» — угловые башни выше
+  // стен + широкие ворота; 4 «Цитадель» — всё сразу и зубцы в два ряда.
+  const ST = [
+    { boots: 0, boost: 0, towers: false, gate: 1.5, merlonRows: 1 },
+    { boots: 0, boost: 0, towers: false, gate: 1.5, merlonRows: 1 },
+    { boots: 0, boost: 1, towers: true, gate: 1.5, merlonRows: 1 },
+    { boots: 2, boost: 2, towers: false, gate: 2.5, merlonRows: 1 },
+    { boots: 2, boost: 2, towers: true, gate: 2.5, merlonRows: 2 },
+  ][style] || { boots: 0, boost: 0, towers: false, gate: 1.5, merlonRows: 1 };
   const c = Math.round(clamp(Math.sqrt(n / 8), 4, 16)); // полусторона периметра
   let H = Math.round(clamp(c, 6, 16));
   if (H % 2) H++; // чётная высота: угловые столбы ложатся ровно по 2 м
@@ -225,32 +284,35 @@ function layoutCastle(n) {
     runX(-c, y, e0, e1, first);                       // северная стена
     runZ(-c, y, e0, e1, first);                       // западная
     runZ(c, y, e0, e1, first);                        // восточная
-    if (l < 3) {                                      // южная с воротами 3×3
-      runX(c, y, e0, -1.5, first);
-      runX(c, y, 1.5, e1, 3);
+    if (l < 3) {                                      // южная с воротами (ширина 2*gate)
+      runX(c, y, e0, -ST.gate, first);
+      runX(c, y, ST.gate, e1, 3);
     } else if (l === 3) {                             // перемычка над воротами
-      runX(c, y, e0, -2.5, first);
-      P(0, y, c, 2.5, 0.5, 0.5);
-      runX(c, y, 2.5, e1, 3);
+      runX(c, y, e0, -(ST.gate + 1), first);
+      P(0, y, c, ST.gate + 1, 0.5, 0.5);
+      runX(c, y, ST.gate + 1, e1, 3);
     } else {
       runX(c, y, e0, e1, first);
     }
   }
-  // угловые столбы 1×2×1 и шапки-кубики на них
+  // угловые столбы 1×2×1; у «Крепости»/«Цитадели» башни на boots×2 м выше стен
+  const cornerTop = Math.min(H + ST.boots * 2, 18);
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
-    for (let base = 0; base < H; base += 2) P(sx * c, base + 1, sz * c, 0.5, 1, 0.5);
-    P(sx * c, H + 0.5, sz * c, 0.5, 0.5, 0.5);
+    for (let base = 0; base < cornerTop; base += 2) P(sx * c, base + 1, sz * c, 0.5, 1, 0.5);
+    P(sx * c, cornerTop + 0.5, sz * c, 0.5, 0.5, 0.5);
   }
-  // зубцы по верху стен
-  for (let t = -c + 1; t <= c - 1; t += 2) {
-    P(t, H + 0.5, -c, 0.5, 0.5, 0.5);
-    P(t, H + 0.5, c, 0.5, 0.5, 0.5);
-    P(-c, H + 0.5, t, 0.5, 0.5, 0.5);
-    P(c, H + 0.5, t, 0.5, 0.5, 0.5);
+  // зубцы по верху стен (у «Цитадели» — в два ряда по высоте)
+  for (let r = 0; r < ST.merlonRows; r++) {
+    for (let t = -c + 1; t <= c - 1; t += 2) {
+      P(t, H + 0.5 + r, -c, 0.5, 0.5, 0.5);
+      P(t, H + 0.5 + r, c, 0.5, 0.5, 0.5);
+      P(-c, H + 0.5 + r, t, 0.5, 0.5, 0.5);
+      P(c, H + 0.5 + r, t, 0.5, 0.5, 0.5);
+    }
   }
   // донжон в центре: плиты 2×1×2, ступенчатая крыша; общая высота ≤16 м
   const dn = clamp(Math.round(c / 3), 1, 5); // плит по стороне донжона (ширина 2*dn)
-  const Hd = Math.min(H + 2, 13);
+  const Hd = Math.min(H + 2 + ST.boost, 14);
   for (let l = 0; l < Hd; l++) {
     const y = 0.5 + l;
     for (let gx = -(dn - 1); gx <= dn - 1; gx += 2)
@@ -260,12 +322,95 @@ function layoutCastle(n) {
   P(0, Hd + 0.5, 0, 1.5, 0.5, 1.5);        // крыша: широкая плита 3×1×3
   P(0, Hd + 1.5, 0, 1, 0.5, 1);            // плита 2×1×2
   P(0, Hd + 2.5, 0, 0.5, 0.5, 0.5);        // финиал-кубик
+  // внутренние башни по диагонали («Двубашенный»/«Цитадель»): колонны плит 2×1×2
+  if (ST.towers && c >= 9) {
+    const Ht = Math.min(H + 3, 15);
+    for (const [tx, tz] of [[-(c - 3), -(c - 3)], [c - 3, c - 3]]) {
+      for (let l = 0; l < Ht; l++) P(tx, 0.5 + l, tz, 1, 0.5, 1);
+      P(tx, Ht + 0.5, tz, 1.5, 0.5, 1.5);
+      P(tx, Ht + 1.5, tz, 0.5, 0.5, 0.5);
+    }
+  }
   const out = finishLayout(all, Infinity);
   if (out.pts.length > 2000) out.pts.length = 2000;
   return out;
 }
 
 export const LAYOUTS = { ring: layoutRing, solid: layoutSolid, pyramid: layoutPyramid, wall: layoutWall, jenga: layoutJenga, castle: layoutCastle };
+
+/* Пресеты (v2.4.0): у каждого типа строения 5 готовых вариантов вместо
+   ползунка количества блоков. n — объём-цель генератора (для замка/дженги
+   это не число элементов: куски крупнее, элементов выходит меньше). */
+export const PRESETS = {
+  ring: [
+    { name: 'Кружок', n: 200 },
+    { name: 'Кольцо', n: 800 },
+    { name: 'Круг', n: 1200, gen: 'circle' },
+    { name: 'Крепость', n: 2500 },
+    { name: 'Гигант', n: 5000 },
+  ],
+  solid: [
+    { name: 'Кубик', n: 200 },
+    { name: 'Блок', n: 800 },
+    { name: 'Плита', n: 2000, gen: 'solidWide' },
+    { name: 'Монолит', n: 3500 },
+    { name: 'Гигант', n: 5000 },
+  ],
+  pyramid: [
+    { name: 'Горка', n: 200 },
+    { name: 'Пирамида', n: 800 },
+    { name: 'Ступени', n: 1800, gen: 'pyramidSteps' },
+    { name: 'Пирамида XL', n: 3200 },
+    { name: 'Гигант', n: 5000 },
+  ],
+  wall: [
+    { name: 'Забор', n: 200 },
+    { name: 'Стена', n: 800 },
+    { name: 'Лестница', n: 1500, gen: 'wallStairs' },
+    { name: 'Стена XL', n: 3000 },
+    { name: 'Гигант', n: 5000 },
+  ],
+  castle: [
+    { name: 'Домик', n: 350, style: 0 },
+    { name: 'Замок', n: 900, style: 1 },
+    { name: 'Двубашенный', n: 1400, style: 2 },
+    { name: 'Крепость', n: 2200, style: 3 },
+    { name: 'Цитадель', n: 3000, style: 4 },
+  ],
+  jenga: [
+    { name: 'Башенка', n: 300 },
+    { name: 'Дженга', n: 800 },
+    { name: 'Широкая', n: 1600, opts: { sx: 20, sz: 8, layersCap: 10 } },
+    { name: 'Высокая', n: 2200, opts: { sx: 6, sz: 6, layersCap: 24 } },
+    { name: 'Дженга XL', n: 5000 },
+  ],
+};
+
+const PRESET_GENS = {
+  ring: (n) => layoutRing(n),
+  circle: (n) => layoutCircle(n),
+  solid: (n) => layoutSolid(n),
+  solidWide: (n) => layoutSolid(n, 6),
+  pyramid: (n) => layoutPyramid(n),
+  pyramidSteps: (n) => layoutPyramid(n, 2),
+  wall: (n) => layoutWall(n),
+  wallStairs: (n) => layoutWallStairs(n),
+  castle: (n, p) => layoutCastle(n, p.style ?? 1),
+  jenga: (n, p) => layoutJenga(n, p.opts || {}),
+};
+
+export function getPreset(shape, idx) {
+  const list = PRESETS[shape] || PRESETS.ring;
+  const i = Math.min(list.length - 1, Math.max(0, idx | 0));
+  return list[i];
+}
+
+// сколько элементов даст пресет (генератор без физики — для подписей в UI)
+export function presetPieceCount(shape, idx) {
+  const p = getPreset(shape, idx);
+  const layout = (PRESET_GENS[p.gen || shape] || layoutRing)(p.n, p);
+  return layout.pts.length;
+}
 
 /* ================= пороги глобального сна / будилки ================= */
 // Сон уровня набора (не по одному телу!): если КАЖДОЕ активное тело блока
@@ -368,11 +513,25 @@ export class TowerSim {
   }
 
   build(shape, n, bmatId) {
+    const layout = (LAYOUTS[shape] || layoutRing)(n);
+    return this._build(layout, bmatId);
+  }
+
+  // пресет из PRESETS (тип строения + индекс варианта 0..4)
+  buildPreset(shape, idx, bmatId) {
+    const p = getPreset(shape, idx);
+    const layout = (PRESET_GENS[p.gen || shape] || layoutRing)(p.n, p);
+    const info = this._build(layout, bmatId);
+    info.presetName = p.name;
+    info.presetN = p.n;
+    return info;
+  }
+
+  _build(layout, bmatId) {
     const e = this.engine;
     e.destroyWorld();
     e.createWorld();
     const bm = BLOCK_MATS[bmatId] || BLOCK_MATS.stone;
-    const layout = (LAYOUTS[shape] || layoutRing)(n);
     const count = layout.pts.length;
 
     this.solverIters = count > 2500 ? 6 : 8;
