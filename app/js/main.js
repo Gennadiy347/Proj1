@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from '../lib/OrbitControls.js';
-import { TowerSim, BLOCK_MATS, CORE_MATS, PRESETS, presetPieceCount } from './sim.js?v=2.4.1';
-import { Sfx } from './sfx.js?v=2.4.1';
+import { TowerSim, BLOCK_MATS, CORE_MATS, PRESETS, presetPieceCount } from './sim.js?v=2.5.0';
+import { Sfx } from './sfx.js?v=2.5.0';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -12,7 +12,7 @@ function on(id, ev, fn) {
   if (el) el.addEventListener(ev, fn);
   else console.warn('[tower] нет элемента #' + id + ' — пропускаю обработчик');
 }
-const APP_VERSION = 'v2.4.1';
+const APP_VERSION = 'v2.5.0';
 
 /* ================= параметры ================= */
 // Количество блоков больше не задаётся ползунком: у каждого типа строения
@@ -29,6 +29,8 @@ const SHAPE_META = {
   wall:    'Стена',
   castle:  'Замок',
   jenga:   'Дженга',
+  hut:     'Дома',
+  twin:    'Два замка',
 };
 // Физика материалов (плотность/трение) живёт в sim.js (BLOCK_MATS/CORE_MATS) —
 // здесь только визуальные палитры блоков и внешний вид ядер.
@@ -36,6 +38,7 @@ const BLOCK_PALETTE = {
   wood:  { hue: [0.055, 0.105], sat: [0.38, 0.55], light: [0.34, 0.55] },
   stone: { hue: [0.60, 0.66],  sat: [0.01, 0.07], light: [0.40, 0.62] },
   ice:   { hue: [0.52, 0.58],  sat: [0.22, 0.45], light: [0.62, 0.85] },
+  glass: { hue: [0.50, 0.56],  sat: [0.30, 0.55], light: [0.70, 0.86] },
 };
 const CORE_VISUAL = {
   iron:    { color: 0x39404a, metalness: 0.9,  roughness: 0.28 },
@@ -145,7 +148,12 @@ scene.add(new THREE.HemisphereLight(0xbcd7ff, 0x6b5b4c, 0.55));
 let engine = null;
 let sim = null;
 let blockMesh = null;
+let wedgeMesh = null;          // треугольные призмы — отдельный InstancedMesh
+let pieceToWedge = null;       // индекс куска -> слот в wedgeMesh (или -1)
 let built = false;
+let barrelMode = false;        // режим бочек с порохом (v2.5.0)
+const barrels = [];            // { h, mesh } — тела живут в Rapier-мире sim
+const BARREL_MAX = 24;
 let towerH = 10, towerExtent = 8;
 let shake = 0;
 let switching = false;        // идёт загрузка физического движка
@@ -156,6 +164,27 @@ let aiming = false;           // палец тащит перекрестие
 const AIM_GRAB_R = 60;        // радиус захвата, px
 
 const blockGeo = new THREE.BoxGeometry(0.97, 0.97, 0.97);
+
+// Клин-призма (v2.5.0): основание — прямоугольник ±0.485, конёк вдоль X на
+// высоте +0.485 при z=0. Совпадает с коллайдером sim.addWedge (масштаб инстанса
+// half*2/0.97 ставит вершину конька ровно на +hy). Грани вручную, без индекса.
+const wedgeGeo = (() => {
+  const a = 0.485;
+  const A = [-a, -a, -a], B = [a, -a, -a], C = [a, -a, a], D = [-a, -a, a];
+  const E = [-a, a, 0], F = [a, a, 0];
+  const tris = [
+    A, B, C, A, C, D,   // основание (нормаль -Y)
+    C, E, D, C, F, E,   // скат +Z
+    A, E, B, B, E, F,   // скат -Z
+    B, F, C,            // торец +X
+    A, D, E,            // торец -X
+  ];
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(tris.flat(), 3));
+  g.computeVertexNormals();
+  return g;
+})();
+const wedgeMat = new THREE.MeshStandardMaterial({ roughness: 0.82, metalness: 0.02, side: THREE.DoubleSide });
 const blockMat = new THREE.MeshStandardMaterial({ roughness: 0.82, metalness: 0.02 });
 
 const _M = new THREE.Matrix4();
@@ -197,7 +226,7 @@ function setCrosshair(on) {
 // касание рядом с перекрестием тащит прицел, камера остаётся на месте
 function aimPointers() {
   document.addEventListener('pointerdown', (e) => {
-    if (!built || e.target !== canvas || e.pointerType === 'mouse' && e.button !== 0) return;
+    if (!built || barrelMode || e.target !== canvas || e.pointerType === 'mouse' && e.button !== 0) return;
     const dx = e.clientX - crossFx * window.innerWidth;
     const dy = e.clientY - crossFy * window.innerHeight;
     if (dx * dx + dy * dy < AIM_GRAB_R * AIM_GRAB_R) {
@@ -221,54 +250,60 @@ function clearSceneObjects() {
   // тела снесёт sim.build() через destroyWorld — здесь только меши
   if (sim) for (const c of sim.cores) { if (c.mesh) scene.remove(c.mesh); } // геометрия/материал ядер кэшированы
   if (blockMesh) { scene.remove(blockMesh); blockMesh.dispose(); blockMesh = null; }
+  if (wedgeMesh) { scene.remove(wedgeMesh); wedgeMesh.dispose(); wedgeMesh = null; pieceToWedge = null; }
+  clearBarrels(); // тела снесёт buildPreset (destroyWorld) — здесь только меши
 }
 
-function blockColor(col) {
-  const m = BLOCK_PALETTE[params.bMat];
+function blockColor(col, matId) {
+  const m = BLOCK_PALETTE[matId || params.bMat] || BLOCK_PALETTE.stone;
   const h = m.hue[0] + Math.random() * (m.hue[1] - m.hue[0]);
   const s = m.sat[0] + Math.random() * (m.sat[1] - m.sat[0]);
   const l = m.light[0] + Math.random() * (m.light[1] - m.light[0]);
   col.setHSL(h, s, l);
 }
 
-function syncDirtyFromSim() {
-  if (!blockMesh || !sim) return;
-  const list = sim.dirtyList;
-  if (!list.length) return;
-  const pos = sim.pos, quat = sim.quat, half = sim.half;
-  let minI = Infinity, maxI = -Infinity;
-  for (const i of list) {
-    const o = i * 3, qo = i * 4;
-    _P.set(pos[o], pos[o + 1], pos[o + 2]);
-    _Q.set(quat[qo], quat[qo + 1], quat[qo + 2], quat[qo + 3]);
-    // масштаб инстанса = размер куска (геометрия 0.97 — тот же визуальный зазор, что у кубиков)
-    _S.set(half[o] * 2 / 0.97, half[o + 1] * 2 / 0.97, half[o + 2] * 2 / 0.97);
-    _M.compose(_P, _Q, _S);
-    blockMesh.setMatrixAt(i, _M);
-    if (i < minI) minI = i;
-    if (i > maxI) maxI = i;
-  }
-  const im = blockMesh.instanceMatrix;
+// матрица одного куска в его меш (блок или клин); сломанный кусок — нулевой масштаб
+const _Z = new THREE.Vector3(0, 0, 0);
+function setPieceMatrix(i) {
+  const o = i * 3, qo = i * 4;
+  _P.set(sim.pos[o], sim.pos[o + 1], sim.pos[o + 2]);
+  _Q.set(sim.quat[qo], sim.quat[qo + 1], sim.quat[qo + 2], sim.quat[qo + 3]);
+  if (sim.broken[i]) _S.copy(_Z);
+  else _S.set(sim.half[o] * 2 / 0.97, sim.half[o + 1] * 2 / 0.97, sim.half[o + 2] * 2 / 0.97);
+  _M.compose(_P, _Q, _S);
+  if (pieceToWedge && pieceToWedge[i] >= 0) wedgeMesh.setMatrixAt(pieceToWedge[i], _M);
+  else blockMesh.setMatrixAt(i, _M);
+}
+function markMeshDirty(mesh, minI, maxI) {
+  const im = mesh.instanceMatrix;
   if (typeof im.addUpdateRange === 'function') im.addUpdateRange(minI * 16, (maxI - minI + 1) * 16);
   else {
     if (!im.updateRanges) im.updateRanges = [];
     im.updateRanges.push({ start: minI * 16, count: (maxI - minI + 1) * 16 });
   }
   im.needsUpdate = true;
+}
+
+function syncDirtyFromSim() {
+  if (!blockMesh || !sim) return;
+  const list = sim.dirtyList;
+  if (!list.length) return;
+  let minB = Infinity, maxB = -Infinity, minW = Infinity, maxW = -Infinity;
+  for (const i of list) {
+    setPieceMatrix(i);
+    const w = pieceToWedge ? pieceToWedge[i] : -1;
+    if (w >= 0) { if (w < minW) minW = w; if (w > maxW) maxW = w; }
+    else { if (i < minB) minB = i; if (i > maxB) maxB = i; }
+  }
+  if (minB <= maxB) markMeshDirty(blockMesh, minB, maxB);
+  if (wedgeMesh && minW <= maxW) markMeshDirty(wedgeMesh, minW, maxW);
   list.length = 0;
 }
 
 function syncAllFromSim() {
-  const pos = sim.pos, quat = sim.quat, half = sim.half;
-  for (let i = 0; i < sim.count; i++) {
-    const o = i * 3, qo = i * 4;
-    _P.set(pos[o], pos[o + 1], pos[o + 2]);
-    _Q.set(quat[qo], quat[qo + 1], quat[qo + 2], quat[qo + 3]);
-    _S.set(half[o] * 2 / 0.97, half[o + 1] * 2 / 0.97, half[o + 2] * 2 / 0.97);
-    _M.compose(_P, _Q, _S);
-    blockMesh.setMatrixAt(i, _M);
-  }
+  for (let i = 0; i < sim.count; i++) setPieceMatrix(i);
   blockMesh.instanceMatrix.needsUpdate = true;
+  if (wedgeMesh) wedgeMesh.instanceMatrix.needsUpdate = true;
 }
 
 // Пред-оседание при постройке: крутим шаги кусками (бюджет 90 мс на кусок,
@@ -309,19 +344,37 @@ async function rebuild() {
   blockMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   blockMesh.castShadow = true;
   blockMesh.receiveShadow = true;
+  // клинья — второй InstancedMesh; кусок-клин в блоковом меше прячем нулевым масштабом
+  pieceToWedge = new Int32Array(info.pts.length).fill(-1);
+  let wedgeCount = 0;
+  for (let i = 0; i < info.pts.length; i++) if (sim.wedgeFlag[i]) pieceToWedge[i] = wedgeCount++;
+  if (wedgeCount) {
+    wedgeMesh = new THREE.InstancedMesh(wedgeGeo, wedgeMat, wedgeCount);
+    wedgeMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    wedgeMesh.castShadow = true;
+    wedgeMesh.receiveShadow = true;
+    scene.add(wedgeMesh);
+  }
   const col = new THREE.Color();
+  const codeMat = [params.bMat, 'wood', 'stone', 'ice', 'glass']; // matCode 0..4
   for (let i = 0; i < info.pts.length; i++) {
-    blockColor(col);
-    blockMesh.setColorAt(i, col);
+    blockColor(col, codeMat[sim.matCode[i]] || params.bMat);
+    if (pieceToWedge[i] >= 0) wedgeMesh.setColorAt(pieceToWedge[i], col);
+    else blockMesh.setColorAt(i, col);
   }
   if (blockMesh.instanceColor) blockMesh.instanceColor.needsUpdate = true;
+  if (wedgeMesh && wedgeMesh.instanceColor) wedgeMesh.instanceColor.needsUpdate = true;
   scene.add(blockMesh);
+  if (wedgeCount) { // слоты клиньев в блоковом меше — нулевые (меш клина рисует их сам)
+    const Zm = new THREE.Matrix4().makeScale(0, 0, 0);
+    for (let i = 0; i < info.pts.length; i++) if (pieceToWedge[i] >= 0) blockMesh.setMatrixAt(i, Zm);
+  }
   syncAllFromSim();
 
   frameTower();
   built = true;
   $('btnFire').disabled = false;
-  setCrosshair(true);
+  setCrosshair(!barrelMode);
   resetCrosshair();
 
   await preSettle();
@@ -368,8 +421,9 @@ function resetCrosshair() { crossFx = 0.5; crossFy = 0.5; updateCrosshairPos(); 
 function aimTarget() {
   _cross2.set(crossFx * 2 - 1, -(crossFy * 2 - 1));
   _ray.setFromCamera(_cross2, camera);
+  const meshes = wedgeMesh ? [blockMesh, wedgeMesh] : [blockMesh];
   if (blockMesh) {
-    const hits = _ray.intersectObject(blockMesh, false);
+    const hits = _ray.intersectObjects(meshes, false);
     if (hits.length) return hits[0].point.clone();
   }
   const dir = _ray.ray.direction;
@@ -403,6 +457,7 @@ function makeCore(r, density, speed, dir, dist) {
 
 function fire() {
   if (!built || !engine || !sim) return;
+  if (barrelMode) { detonateAll(); return; } // кнопка «ВЗРЫВ» в режиме бочек
   const cm = CORE_MATS[params.cMat];
   const target = aimTarget();
   const dist = target.distanceTo(camera.position);
@@ -465,13 +520,226 @@ function syncCoresMeshes() {
   }
 }
 
+
+/* ================= бочки с порохом (v2.5.0) ================= */
+// Отдельный режим: тапом по земле ставим бочки (тела Rapier в мире sim),
+// кнопка «ВЗРЫВ» подрывает их с цепной реакцией. Импульсы взрыва будят мир
+// через sim.explodeAt; летящие бочки толкают соседние своим импульсом здесь.
+const barrelGeo = new THREE.CylinderGeometry(0.45, 0.45, 0.6, 16);
+const barrelBandGeo = new THREE.CylinderGeometry(0.465, 0.465, 0.09, 16);
+const barrelMat = new THREE.MeshStandardMaterial({ color: 0x9c3a26, roughness: 0.55, metalness: 0.3 });
+const barrelBandMat = new THREE.MeshStandardMaterial({ color: 0x363c44, roughness: 0.4, metalness: 0.8 });
+
+function makeBarrelMesh() {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(barrelGeo, barrelMat);
+  body.castShadow = true;
+  g.add(body);
+  for (const y of [-0.18, 0.18]) {
+    const band = new THREE.Mesh(barrelBandGeo, barrelBandMat);
+    band.position.y = y;
+    g.add(band);
+  }
+  return g;
+}
+
+function clearBarrels() {
+  for (const b of barrels) scene.remove(b.mesh);
+  barrels.length = 0;
+}
+
+function placeBarrel(x, z) {
+  if (!engine || !sim) return;
+  if (barrels.length >= BARREL_MAX) { // лишняя старая бочка убирается тихо
+    const old = barrels.shift();
+    engine.remove(old.h);
+    scene.remove(old.mesh);
+  }
+  const h = engine.addBarrel(x, 0.34, z);
+  const mesh = makeBarrelMesh();
+  mesh.position.set(x, 0.34, z);
+  scene.add(mesh);
+  barrels.push({ h, mesh });
+  spawnDust(x, 0.4, z, 0x9c3a26, 5, 1.2);
+}
+
+function syncBarrels() {
+  for (const b of barrels) {
+    const t = b.h.translation();
+    const q = b.h.rotation();
+    b.mesh.position.set(t.x, t.y, t.z);
+    b.mesh.quaternion.set(q.x, q.y, q.z, q.w);
+  }
+}
+const barrelsMoving = () => barrels.some((b) => !engine.isSleeping(b.h));
+
+function explodeBarrel(b) {
+  const i = barrels.indexOf(b);
+  if (i < 0) return; // уже взорвана/убрана
+  barrels.splice(i, 1);
+  const t = b.h.translation();
+  engine.remove(b.h);
+  scene.remove(b.mesh);
+  sim.explodeAt(t.x, t.y + 0.2, t.z, 8, 32);
+  // соседние бочки разлетаются импульсом и могут сдетонировать от своих соседей
+  for (const o of barrels) {
+    const p = o.h.translation();
+    const dx = p.x - t.x, dy = p.y - t.y, dz = p.z - t.z;
+    const d = Math.hypot(dx, dy, dz);
+    if (d > 0.01 && d < 8) {
+      const m = engine.bodyMass(o.h) * 14 * (1 - d / 8);
+      engine.applyImpulse(o.h, (dx / d) * m, (dy / d + 0.5) * m, (dz / d) * m);
+    }
+  }
+  spawnFlash(t.x, t.y + 0.3, t.z);
+  spawnDust(t.x, t.y + 0.3, t.z, 0xff9a3c, 22, 5);
+  spawnDust(t.x, t.y + 0.5, t.z, 0x8a8378, 14, 3);
+  shake = Math.max(shake, 1.0);
+  sfx.crash(1);
+}
+
+function detonateAll() {
+  if (!barrels.length) { toast('Сначала поставь бочки: тапай по земле', 2200); return; }
+  const t0 = barrels[0].h.translation();
+  const order = [...barrels].sort((a, b) => {
+    const pa = a.h.translation(), pb = b.h.translation();
+    return (Math.hypot(pa.x - t0.x, pa.z - t0.z) - Math.hypot(pb.x - t0.x, pb.z - t0.z));
+  });
+  order.forEach((b, i) => setTimeout(() => explodeBarrel(b), i * 95));
+}
+
+// тап по канвасу (не drag): в режиме бочек ставит бочку в точку земли
+function barrelTaps() {
+  let downX = 0, downY = 0, downT = 0;
+  canvas.addEventListener('pointerdown', (e) => { downX = e.clientX; downY = e.clientY; downT = performance.now(); });
+  canvas.addEventListener('pointerup', (e) => {
+    if (!barrelMode || !engine || !sim) return;
+    const moved = Math.hypot(e.clientX - downX, e.clientY - downY);
+    if (moved > 14 || performance.now() - downT > 450) return; // это был вращение камеры
+    _cross2.set((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
+    _ray.setFromCamera(_cross2, camera);
+    const pt = new THREE.Vector3();
+    if (_ray.ray.intersectPlane(_groundPlane, pt)) {
+      const d = Math.hypot(pt.x, pt.z);
+      if (d > 70) { pt.x *= 70 / d; pt.z *= 70 / d; }
+      placeBarrel(pt.x, pt.z);
+      if (barrels.length === 1) toast('Бочка на месте! Ещё? Потом — ВЗРЫВ 💥', 2000);
+    }
+  });
+}
+const _groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+
+/* ================= пыль и вспышки (v2.5.0) ================= */
+const DUST_MAX = 900;
+const dustPos = new Float32Array(DUST_MAX * 3);
+const dustCol = new Float32Array(DUST_MAX * 3);
+const dustVel = new Float32Array(DUST_MAX * 3);
+const dustLife = new Float32Array(DUST_MAX);
+let dustCursor = 0, dustGeo = null, dustPts = null;
+dustPos.fill(-999);
+for (let i = 0; i < DUST_MAX; i++) dustLife[i] = 0;
+
+function spawnDust(x, y, z, hex, n, power) {
+  if (!dustPts) {
+    dustGeo = new THREE.BufferGeometry();
+    dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
+    dustGeo.setAttribute('color', new THREE.BufferAttribute(dustCol, 3));
+    dustPts = new THREE.Points(dustGeo, new THREE.PointsMaterial({
+      size: 0.45, vertexColors: true, transparent: true, opacity: 0.9, depthWrite: false,
+    }));
+    dustPts.frustumCulled = false;
+    scene.add(dustPts);
+  }
+  const c = new THREE.Color(hex);
+  for (let k = 0; k < n; k++) {
+    const i = dustCursor;
+    dustCursor = (dustCursor + 1) % DUST_MAX;
+    const o = i * 3;
+    dustPos[o] = x + (Math.random() - 0.5) * 0.7;
+    dustPos[o + 1] = y + (Math.random() - 0.5) * 0.7;
+    dustPos[o + 2] = z + (Math.random() - 0.5) * 0.7;
+    const th = Math.random() * Math.PI * 2, ph = Math.random() * Math.PI;
+    const sp = power * (0.35 + Math.random() * 0.85);
+    dustVel[o] = Math.sin(ph) * Math.cos(th) * sp;
+    dustVel[o + 1] = Math.abs(Math.cos(ph)) * sp * 0.9 + 1.2;
+    dustVel[o + 2] = Math.sin(ph) * Math.sin(th) * sp;
+    dustCol[o] = c.r; dustCol[o + 1] = c.g; dustCol[o + 2] = c.b;
+    dustLife[i] = 0.55 + Math.random() * 0.65;
+  }
+  dustGeo.attributes.color.needsUpdate = true;
+}
+
+function updateDust(dt) {
+  if (!dustPts) return;
+  let any = false;
+  for (let i = 0; i < DUST_MAX; i++) {
+    if (dustLife[i] <= 0) continue;
+    any = true;
+    dustLife[i] -= dt;
+    const o = i * 3;
+    if (dustLife[i] <= 0) { dustPos[o + 1] = -999; continue; }
+    const drag = Math.max(0, 1 - 2.2 * dt);
+    dustVel[o] *= drag; dustVel[o + 2] *= drag;
+    dustVel[o + 1] = dustVel[o + 1] * drag - 1.1 * dt;
+    dustPos[o] += dustVel[o] * dt;
+    dustPos[o + 1] += dustVel[o + 1] * dt;
+    dustPos[o + 2] += dustVel[o + 2] * dt;
+  }
+  if (any) dustGeo.attributes.position.needsUpdate = true;
+}
+
+// вспышки взрывов: пул расширяющихся светящихся сфер
+const flashPool = [];
+function spawnFlash(x, y, z) {
+  let f = flashPool.find((f) => f.t >= 1);
+  if (!f) {
+    if (flashPool.length >= 6) return;
+    const mesh = new THREE.Mesh(
+      new THREE.SphereGeometry(1, 18, 12),
+      new THREE.MeshBasicMaterial({ color: 0xffa640, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false }),
+    );
+    mesh.visible = false;
+    scene.add(mesh);
+    f = { mesh, t: 1 };
+    flashPool.push(f);
+  }
+  f.t = 0;
+  f.mesh.visible = true;
+  f.mesh.position.set(x, y, z);
+  f.mesh.scale.setScalar(0.5);
+  f.mesh.material.opacity = 0.85;
+}
+function updateFlashes(dt) {
+  for (const f of flashPool) {
+    if (f.t >= 1) continue;
+    f.t += dt * 2.4;
+    if (f.t >= 1) { f.mesh.visible = false; continue; }
+    f.mesh.scale.setScalar(0.5 + f.t * 6.5);
+    f.mesh.material.opacity = 0.85 * (1 - f.t);
+  }
+}
+
+// сломанные хрупкие куски: пыль + скрыть инстанс (список ведёт sim, чистим здесь)
+const _dustHex = [0xbdb8ae, 0xb08954, 0xb8b4ac, 0xdff4ff, 0xcfe8ff]; // по matCode
+function flushBroken() {
+  if (!sim || !sim.brokenList.length) return;
+  for (const bi of sim.brokenList) {
+    const o = bi * 3;
+    spawnDust(sim.pos[o], sim.pos[o + 1], sim.pos[o + 2], _dustHex[sim.matCode[bi]] || 0xbdb8ae, 7, 2.4);
+    setPieceMatrix(bi); // broken -> нулевой масштаб
+  }
+  if (blockMesh) blockMesh.instanceMatrix.needsUpdate = true;
+  if (wedgeMesh) wedgeMesh.instanceMatrix.needsUpdate = true;
+  sim.brokenList.length = 0;
+}
+
 /* ================= загрузка движка ================= */
 async function initEngine() {
   if (engine || switching) return;
   switching = true;
   setLoading(true, 'Загрузка Rapier…');
   try {
-    // в SW прекэш лежит как ?v=2.4.1 (без буквы v) — следим, чтобы URL совпадал,
+    // в SW прекэш лежит как ?v=2.5.0 (без буквы v) — следим, чтобы URL совпадал,
     // иначе адаптер не найдётся в кэше при офлайн-запуске после обновления
     const mod = await import('./engines/rapier-engine.js?v=' + APP_VERSION.replace(/^v/, ''));
     engine = await mod.default();
@@ -501,13 +769,14 @@ function animate() {
   const dt = Math.min(rawDt, 0.05);
 
   if (engine && sim && built) {
-    if (!sim.isIdle()) {
+    if (!sim.isIdle() || (barrels.length && barrelsMoving())) {
       try {
         // Бюджет 11 мс физики на кадр: sim.advance сам режет шаги по цене шага
         // и отбрасывает backlog — slow-motion вместо спирали смерти на слабом шаге.
         // Мир спит (isIdle) — физика не считается вовсе, 0 мс.
         sim.advance(dt, 11);
         syncDirtyFromSim();
+        flushBroken();
         syncCoresMeshes();
       } catch (e) {
         // ошибка физики не останавливает рендер, но ВИДНА на экране — без гаданий
@@ -515,6 +784,9 @@ function animate() {
         setStickyErr('физика: ' + ((e && e.message) || e));
       }
     }
+    syncBarrels();
+    updateDust(Math.min(dt, 0.05));
+    updateFlashes(Math.min(dt, 0.05));
     sfx.update(performance.now(), sim.awakeBlocks, sim.destroyed);
     // тени пересчитываются, только пока мир живой и не чаще чем через кадр;
     // при дорогом шаге физики (обвал большой башни) — раз в 4 кадра: карта
@@ -638,6 +910,14 @@ function syncUI() {
       (b.dataset.variant !== undefined && +b.dataset.variant === params.variant)));
   const os = $('optSound');
   if (os) os.classList.toggle('active', params.sound);
+  const ob = $('optBarrels');
+  if (ob) ob.classList.toggle('active', barrelMode);
+  const bf = $('btnFire');
+  if (bf && built) {
+    bf.classList.toggle('barrel-mode', barrelMode);
+    bf.querySelector('.fire-emoji').textContent = barrelMode ? '💥' : '🔥';
+    bf.querySelector('.fire-text').textContent = barrelMode ? 'ВЗРЫВ' : 'ОГОНЬ';
+  }
 }
 
 on('rCore', 'input', (e) => { params.coreR = +e.target.value; $('vCore').textContent = params.coreR.toFixed(1) + ' м'; saveParams(); });
@@ -681,6 +961,14 @@ on('projs', 'click', (e) => {
   params.proj = btn.dataset.p;
   saveParams();
   syncUI();
+});
+
+on('optBarrels', 'click', () => {
+  barrelMode = !barrelMode;
+  setCrosshair(!barrelMode && built);
+  syncUI();
+  if (barrelMode) toast('Режим бочек: тапай по земле — бочки встанут. Потом кнопка ВЗРЫВ 💥', 3200);
+  else toast('Обычный режим: ядро летит в перекрестие', 2000);
 });
 
 on('optSound', 'click', () => {
@@ -794,6 +1082,7 @@ updateStats();
 setCrosshair(false);
 updateCrosshairPos();
 aimPointers();
+barrelTaps();
 animate();
 initEngine();
 window.__towerBooted = true; // watchdog в index.html видит: приложение ожило

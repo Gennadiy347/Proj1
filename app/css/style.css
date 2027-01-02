@@ -331,6 +331,11 @@ input[type="range"]::-moz-range-thumb {
 .fire .fire-emoji { font-size: 30px; }
 .fire .fire-text { font-size: 14px; font-weight: 900; letter-spacing: .08em; }
 .fire:active { transform: translateX(-50%) scale(0.92); }
+/* режим бочек: кнопка огня становится кнопкой подрыва */
+.fire.barrel-mode {
+  background: radial-gradient(circle at 32% 28%, #ffb14e, #e8641b 55%, #8f2d07);
+  box-shadow: 0 0 26px rgba(255, 122, 26, 0.55);
+}
 .fire:disabled { filter: grayscale(0.85) brightness(0.6); }
 
 /* ---------- toast ---------- */
