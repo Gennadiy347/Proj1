@@ -147,6 +147,61 @@ const filt = process.argv.slice(2);
 const sel = cases.filter((c) =>
   filt.length === 0 || filt.some((f) => `${c.shape}|${c.mat}|${c.n}`.includes(f)));
 
+// --- новые формы из кусков разного размера (v2.3.0): замок и дженга ---
+// Элементов ≤2000 при объёме как у кубических башен; покрытие пола считается
+// по ПОВЁРНУТОЙ высоте куска (упавший столб лежит поперёк).
+{
+  const shapeCases = [
+    { shape: 'castle', mat: 'ice', n: 800, needDestroyed: true },
+    { shape: 'castle', mat: 'wood', n: 2000, needDestroyed: false },
+    { shape: 'jenga', mat: 'stone', n: 2000, needDestroyed: false },
+    { shape: 'jenga', mat: 'wood', n: 5000, needDestroyed: true },
+  ];
+  const clearance = () => {
+    let under = 0;
+    for (let i = 0; i < sim.count; i++) {
+      const o = i * 3, qo = i * 4;
+      const qx = sim.quat[qo], qy = sim.quat[qo + 1], qz = sim.quat[qo + 2], qw = sim.quat[qo + 3];
+      const wy = Math.abs(2 * (qx * qy + qw * qz)) * sim.half[o]
+        + Math.abs(1 - 2 * (qx * qx + qz * qz)) * sim.half[o + 1]
+        + Math.abs(2 * (qy * qz - qw * qx)) * sim.half[o + 2];
+      if (sim.pos[o + 1] - wy < -0.1) under++;
+    }
+    return under;
+  };
+  for (const sc of shapeCases) {
+    const t0 = Date.now();
+    const info = sim.build(sc.shape, sc.n, sc.mat);
+    const settleSteps = settle(900);
+    const afterBuild = blockStats();
+    const sleptBuild = sim.isIdle();
+    const wakeFell = wakeAllTest();
+    const ty = Math.min(sim.height * 0.45, 6);
+    const from = [-(sim.extent + 16), ty + 1.5, 0];
+    const dl = Math.hypot(0 - from[0], ty - from[1], 0 - from[2]);
+    const { core } = sim.fireCore(0.5, CORE_MATS.wolfram.density, 65, from[0], from[1], from[2],
+      (0 - from[0]) / dl, (ty - from[1]) / dl, (0 - from[2]) / dl);
+    sim.onFire();
+    let steps = 0, minCoreY = Infinity;
+    while (steps < 2400 && !sim.isIdle()) {
+      sim.beginFrame(); sim.stepOnce(); steps++;
+      if (core.y < minCoreY) minCoreY = core.y;
+    }
+    const under = clearance();
+    const problems = [];
+    if (sim.count > 2000) problems.push(`элементов ${sim.count} > 2000`);
+    if (afterBuild.fallen > 0) problems.push(`упало при постройке: ${afterBuild.fallen}`);
+    if (!sleptBuild) problems.push(`не уснула после постройки за 900 шагов (awake=${sim.awakeBlocks})`);
+    if (wakeFell > 0) problems.push(`wake-all: упало ${wakeFell}`);
+    if (!sim.isIdle()) problems.push(`мир не спит после выстрела (awake=${sim.awakeBlocks}, cores=${sim.coresMoving})`);
+    if (under > 0) problems.push(`кусков под полом: ${under}`);
+    if (minCoreY < 0.5 * 0.45) problems.push(`ядро под полом minY=${minCoreY.toFixed(2)}`);
+    if (sc.needDestroyed && sim.destroyed === 0) problems.push('ядро ничего не разрушило');
+    if (problems.length) fail++;
+    console.log(`${problems.length ? 'FAIL' : 'OK  '} shapes ${sc.shape}|${sc.mat}|${sc.n}: кусков=${sim.count} слоёв=${info.layers} постройка=${settleSteps}ш. wakeFell=${wakeFell} выстрел=${steps}ш. разрушено=${sim.destroyed} (${((Date.now() - t0) / 1000).toFixed(1)}с)${problems.length ? ' :: ' + problems.join('; ') : ''}`);
+  }
+}
+
 // известная слабость физики Rapier (не регрессия v2): чугун почти не берёт
 // каменные монолиты и гигантскую сплошную крепость — сонный остров поглощает
 // импульс целиком. Для них проверяем остальное, разрушение — только отчёт.

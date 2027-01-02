@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from '../lib/OrbitControls.js';
-import { TowerSim, BLOCK_MATS, CORE_MATS } from './sim.js?v=2.2.0';
-import { Sfx } from './sfx.js?v=2.2.0';
+import { TowerSim, BLOCK_MATS, CORE_MATS } from './sim.js?v=2.3.0';
+import { Sfx } from './sfx.js?v=2.3.0';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -12,7 +12,7 @@ function on(id, ev, fn) {
   if (el) el.addEventListener(ev, fn);
   else console.warn('[tower] нет элемента #' + id + ' — пропускаю обработчик');
 }
-const APP_VERSION = 'v2.2.0';
+const APP_VERSION = 'v2.3.0';
 
 /* ================= параметры ================= */
 // 5000 доступны везде: гарантированный сон обеспечивает calm-сном (через 8 c
@@ -28,6 +28,8 @@ const SHAPE_META = {
   solid:   'Сплошная',
   pyramid: 'Пирамида',
   wall:    'Стена',
+  castle:  'Замок',
+  jenga:   'Дженга',
 };
 // Физика материалов (плотность/трение) живёт в sim.js (BLOCK_MATS/CORE_MATS) —
 // здесь только визуальные палитры блоков и внешний вид ядер.
@@ -235,12 +237,14 @@ function syncDirtyFromSim() {
   if (!blockMesh || !sim) return;
   const list = sim.dirtyList;
   if (!list.length) return;
-  const pos = sim.pos, quat = sim.quat;
+  const pos = sim.pos, quat = sim.quat, half = sim.half;
   let minI = Infinity, maxI = -Infinity;
   for (const i of list) {
     const o = i * 3, qo = i * 4;
     _P.set(pos[o], pos[o + 1], pos[o + 2]);
     _Q.set(quat[qo], quat[qo + 1], quat[qo + 2], quat[qo + 3]);
+    // масштаб инстанса = размер куска (геометрия 0.97 — тот же визуальный зазор, что у кубиков)
+    _S.set(half[o] * 2 / 0.97, half[o + 1] * 2 / 0.97, half[o + 2] * 2 / 0.97);
     _M.compose(_P, _Q, _S);
     blockMesh.setMatrixAt(i, _M);
     if (i < minI) minI = i;
@@ -257,11 +261,12 @@ function syncDirtyFromSim() {
 }
 
 function syncAllFromSim() {
-  const pos = sim.pos, quat = sim.quat;
+  const pos = sim.pos, quat = sim.quat, half = sim.half;
   for (let i = 0; i < sim.count; i++) {
     const o = i * 3, qo = i * 4;
     _P.set(pos[o], pos[o + 1], pos[o + 2]);
     _Q.set(quat[qo], quat[qo + 1], quat[qo + 2], quat[qo + 3]);
+    _S.set(half[o] * 2 / 0.97, half[o + 1] * 2 / 0.97, half[o + 2] * 2 / 0.97);
     _M.compose(_P, _Q, _S);
     blockMesh.setMatrixAt(i, _M);
   }
@@ -468,7 +473,7 @@ async function initEngine() {
   switching = true;
   setLoading(true, 'Загрузка Rapier…');
   try {
-    // в SW прекэш лежит как ?v=2.2.0 (без буквы v) — следим, чтобы URL совпадал,
+    // в SW прекэш лежит как ?v=2.3.0 (без буквы v) — следим, чтобы URL совпадал,
     // иначе адаптер не найдётся в кэше при офлайн-запуске после обновления
     const mod = await import('./engines/rapier-engine.js?v=' + APP_VERSION.replace(/^v/, ''));
     engine = await mod.default();

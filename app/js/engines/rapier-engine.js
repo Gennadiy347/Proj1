@@ -59,6 +59,25 @@ export default async function createRapierEngine() {
       return rb;
     },
 
+    // кусок произвольного размера (балки/плиты/столбы замков и дженги, v2.3.0):
+    // полуоси вместо одного half; кубики — частный случай hx=hy=hz=0.5
+    addBoxSized(x, y, z, hx, hy, hz, density, friction = 0.55) {
+      const rb = world.createRigidBody(
+        R.RigidBodyDesc.dynamic()
+          .setTranslation(x, y, z)
+          .setLinearDamping(0.01)
+          .setAngularDamping(0.5)
+      );
+      world.createCollider(
+        R.ColliderDesc.cuboid(hx, hy, hz)
+          .setDensity(density)
+          .setFriction(friction)
+          .setRestitution(0.05),
+        rb
+      );
+      return rb;
+    },
+
     addSphere(x, y, z, r, mass) {
       const rb = world.createRigidBody(
         R.RigidBodyDesc.dynamic()
