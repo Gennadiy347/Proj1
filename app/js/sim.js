@@ -550,16 +550,16 @@ export const PRESETS = {
   ],
   castle: [
     { name: 'Домик', n: 350, style: 0 },
-    { name: 'Замок', n: 900, style: 1 },
+    { name: 'Замок', n: 900, style: 1, combo: true },
     { name: 'Двубашенный', n: 1400, style: 2 },
     { name: 'Крепость', n: 2200, style: 3 },
-    { name: 'Цитадель', n: 3000, style: 4 },
+    { name: 'Цитадель', n: 3000, style: 4, combo: true },
   ],
   jenga: [
     { name: 'Башенка', n: 300 },
-    { name: 'Дженга', n: 800, opts: { combo: true } },
+    { name: 'Дженга', n: 800, opts: { combo: true }, combo: true },
     { name: 'Широкая', n: 1600, opts: { sx: 20, sz: 8, layersCap: 10 } },
-    { name: 'Высокая', n: 2200, opts: { sx: 6, sz: 6, layersCap: 24, combo: true } },
+    { name: 'Высокая', n: 2200, opts: { sx: 6, sz: 6, layersCap: 24, combo: true }, combo: true },
     { name: 'Дженга XL', n: 5000 },
   ],
   hut: [ // дома с настоящими островерхими клиновыми крышами (v2.5.0)
@@ -570,11 +570,11 @@ export const PRESETS = {
     { name: 'Посёлок', n: 0, gen: 'hut', variant: 4 },
   ],
   twin: [ // несколько комбо-замков рядом + колодец-донжон между ними
-    { name: 'Двойной замок', n: 0, gen: 'twin', variant: 0 },
-    { name: 'Двойной замок+', n: 0, gen: 'twin', variant: 1 },
-    { name: 'Двойной замок XL', n: 0, gen: 'twin', variant: 2 },
-    { name: 'Три замка', n: 0, gen: 'twin', variant: 3 },
-    { name: 'Три замка XL', n: 0, gen: 'twin', variant: 4 },
+    { name: 'Двойной замок', n: 0, gen: 'twin', variant: 0 , combo: true },
+    { name: 'Двойной замок+', n: 0, gen: 'twin', variant: 1 , combo: true },
+    { name: 'Двойной замок XL', n: 0, gen: 'twin', variant: 2 , combo: true },
+    { name: 'Три замка', n: 0, gen: 'twin', variant: 3 , combo: true },
+    { name: 'Три замка XL', n: 0, gen: 'twin', variant: 4 , combo: true },
   ],
 };
 
@@ -1152,7 +1152,12 @@ export class TowerSim {
       for (let k = 0; k < tier2Queue.length; k++) sleepQueue.push(tier2Queue[k]);
       this._calm1 = 0; this._calm2 = 0;
     }
-    for (let k = 0; k < sleepQueue.length; k++) e.sleepBody(sleepQueue[k]);
+    // тела из очередей могли быть удалены хрупкими разрушениями этого же шага —
+    // сон по освобождённому телу = паника Rapier («null pointer passed to rust»)
+    for (let k = 0; k < sleepQueue.length; k++) {
+      const h = sleepQueue[k];
+      if (this.handleIdx.has(h.handle) || this.coreByHandle.has(h.handle)) e.sleepBody(h);
+    }
 
     this.awakeBlocks = Math.max(0, active - sleptBlocks);
     this._lastActive = active;
@@ -1234,8 +1239,10 @@ export class TowerSim {
   // случайный активный блок для звука стуков: скорость или 0, если спит/нет блоков
   randomActiveSpeed() {
     if (!this.count) return 0;
-    const b = this.blocks[(Math.random() * this.count) | 0];
-    if (!b || this.engine.isSleeping(b.h)) return 0;
+    const i = (Math.random() * this.count) | 0;
+    const b = this.blocks[i];
+    // сломанные куски удалены из мира — их тел касаться нельзя (паника Rapier)
+    if (!b || this.broken[i] || this.engine.isSleeping(b.h)) return 0;
     const v = this.engine.getVelInto(b.h, _V);
     return Math.hypot(v.x, v.y, v.z);
   }

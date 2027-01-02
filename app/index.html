@@ -13,7 +13,7 @@
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" href="./icons/icon-192.png" sizes="192x192">
 <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
-<link rel="stylesheet" href="./css/style.css?v=2.5.0">
+<link rel="stylesheet" href="./css/style.css?v=2.5.1">
 </head>
 <body>
 <canvas id="scene"></canvas>
@@ -60,7 +60,7 @@
   <div class="row-label">Вариант строения</div>
   <div class="shapes variants" id="variants"></div>
 
-  <div class="row-label">Материал блоков</div>
+  <div class="row-label" id="bmatLabel">Материал блоков</div>
   <div class="shapes c3" id="bmats">
     <button class="shp" data-bmat="wood">Дерево</button>
     <button class="shp" data-bmat="stone">Камень</button>
@@ -108,7 +108,7 @@
   }
 }
 </script>
-<script type="module" src="./js/main.js?v=2.5.0"></script>
+<script type="module" src="./js/main.js?v=2.5.1"></script>
 <script>
 window.__towerBooted = false;
 if ('serviceWorker' in navigator) {
