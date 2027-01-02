@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from '../lib/OrbitControls.js';
-import { TowerSim, BLOCK_MATS, CORE_MATS, PRESETS, presetPieceCount, presetComposition } from './sim.js?v=2.7.1';
+import { TowerSim, BLOCK_MATS, CORE_MATS, PRESETS, presetPieceCount, presetComposition, MAT_CODE } from './sim.js?v=2.7.1';
 import { Sfx } from './sfx.js?v=2.7.1';
 
 const $ = (id) => document.getElementById(id);
@@ -12,7 +12,7 @@ function on(id, ev, fn) {
   if (el) el.addEventListener(ev, fn);
   else console.warn('[tower] нет элемента #' + id + ' — пропускаю обработчик');
 }
-const APP_VERSION = 'v2.7.1';
+const APP_VERSION = 'v2.8.0';
 
 /* ================= параметры ================= */
 // Количество блоков больше не задаётся ползунком: у каждого типа строения
@@ -32,6 +32,8 @@ const SHAPE_META = {
   hut:     'Дома',
   temple:  'Храм',
   twin:    'Два замка',
+  spire:   'Шпиль',
+  bridge:  'Мост',
 };
 // Физика материалов (плотность/трение) живёт в sim.js (BLOCK_MATS/CORE_MATS) —
 // здесь только визуальные палитры блоков и внешний вид ядер.
@@ -152,7 +154,7 @@ let blockMesh = null;
 let wedgeMesh = null;          // треугольные призмы — отдельный InstancedMesh
 let pieceToWedge = null;       // индекс куска -> слот в wedgeMesh (или -1)
 let built = false;
-let barrelMode = false;        // режим бочек с порохом (v2.7.1)
+let barrelMode = false;        // режим бочек с порохом (v2.8.0)
 const barrels = [];            // { h, mesh } — тела живут в Rapier-мире sim
 const BARREL_MAX = 24;
 let towerH = 10, towerExtent = 8;
@@ -166,7 +168,7 @@ const AIM_GRAB_R = 60;        // радиус захвата, px
 
 const blockGeo = new THREE.BoxGeometry(0.97, 0.97, 0.97);
 
-// Клин-призма (v2.7.1): основание — прямоугольник ±0.485, конёк вдоль X на
+// Клин-призма (v2.8.0): основание — прямоугольник ±0.485, конёк вдоль X на
 // высоте +0.485 при z=0. Совпадает с коллайдером sim.addWedge (масштаб инстанса
 // half*2/0.97 ставит вершину конька ровно на +hy). Грани вручную, без индекса.
 const wedgeGeo = (() => {
@@ -328,7 +330,7 @@ async function preSettle() {
     renderer.shadowMap.needsUpdate = true;
     if (beacon) {
     const showB = siegeMode && siegeLevelIdx >= 0 && !siegeDone &&
-      (SIEGE_LEVELS[siegeLevelIdx].kind === 'target' || SIEGE_LEVELS[siegeLevelIdx].kind === 'depot');
+      (['target', 'depot', 'chain', 'crush'].includes(SIEGE_LEVELS[siegeLevelIdx].kind));
     beacon.visible = !!showB;
     if (showB) {
       const ph = performance.now() * 0.004;
@@ -476,6 +478,7 @@ function fire() {
     if (siegeDone) return;
     if (siegeShots <= 0) { toast('🏰 Выстрелы кончились — открой ⚙ и попробуй ещё раз'); return; }
     siegeShots--; siegeFired++;
+    if (!siegeFirstShotAt) siegeFirstShotAt = performance.now(); // таймер «горячего штурма»
     if (siegeShots <= 0) $('btnFire').disabled = true;
   }
   const cm = CORE_MATS[params.cMat];
@@ -541,7 +544,7 @@ function syncCoresMeshes() {
 }
 
 
-/* ================= бочки с порохом (v2.7.1) ================= */
+/* ================= бочки с порохом (v2.8.0) ================= */
 // Отдельный режим: тапом по земле ставим бочки (тела Rapier в мире sim),
 // кнопка «ВЗРЫВ» подрывает их с цепной реакцией. Импульсы взрыва будят мир
 // через sim.explodeAt; летящие бочки толкают соседние своим импульсом здесь.
@@ -575,9 +578,10 @@ function placeBarrel(x, z, opts = {}) {
     engine.remove(old.h);
     scene.remove(old.mesh);
   }
-  const h = engine.addBarrel(x, 0.34, z);
+  const by = opts.y !== undefined ? opts.y : 0.34;
+  const h = engine.addBarrel(x, by, z);
   const mesh = makeBarrelMesh();
-  mesh.position.set(x, 0.34, z);
+  mesh.position.set(x, by, z);
   scene.add(mesh);
   barrels.push({ h, mesh, depot: !!opts.depot });
   spawnDust(x, 0.4, z, 0x9c3a26, 5, 1.2);
@@ -601,6 +605,7 @@ function explodeBarrel(b) {
   barrels.splice(i, 1);
   const t = b.h.translation();
   if (b.depot) siegeDepotBoom = true; // пороховой склад осады сдетонировал
+  if (siegeMode) siegeBooms++; // счётчик цепочки («Цепная реакция»)
   engine.remove(b.h);
   scene.remove(b.mesh);
   sim.explodeAt(t.x, t.y + 0.2, t.z, 8, 32);
@@ -658,7 +663,7 @@ function barrelTaps() {
 const _groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 
 
-/* ================= кампания «Осада» (v2.7.1) ================= */
+/* ================= кампания «Осада» (v2.8.0) ================= */
 // Уровни-штурмы на том же TowerSim: цель (разрушь % / урони донжон / пробей
 // стену / взорви склад), лимит выстрелов, ветер (боковое ускорение ядер),
 // звёзды за экономность, разблокировка следующего уровня. Прогресс —
@@ -683,6 +688,12 @@ const SIEGE_LEVELS = [
   { name: 'Посёлок', shape: 'hut', variant: 4, bMat: 'ice', kind: 'destroy', pct: 50, shots: 8, par: 4, wind: -4 },
   { name: 'Донжон крепости', shape: 'castle', variant: 3, bMat: 'wood', kind: 'tower', pct: 50, shots: 6, par: 3, wind: 2 },
   { name: 'Штурм', shape: 'twin', variant: 4, bMat: 'wood', kind: 'destroy', pct: 45, shots: 10, par: 6, wind: 3 },
+  { name: 'Цепная реакция', shape: 'temple', variant: 1, bMat: 'wood', kind: 'chain', pct: 100, need: 7, shots: 3, par: 1, wind: 0, note: '🧨 Одна искра — и весь храм в огне: попади в любую бочку на платформе!' },
+  { name: 'Не тронь стекло', shape: 'temple', variant: 2, bMat: 'wood', kind: 'clean', pct: 45, maxBroken: 8, shots: 5, par: 2, wind: 0, note: '🔷 Стеклянный храм: разрушай аккуратно — разбито может быть не больше 8 кусков стекла!' },
+  { name: 'Снеси шпиль', shape: 'spire', variant: 0, bMat: 'stone', kind: 'crush', pct: 35, shots: 6, par: 3, wind: 0, note: '🗼 Каменный маяк: урони его высоту минимум на 35%. Бей в середину основания!' },
+  { name: 'Мост через ров', shape: 'bridge', variant: 1, bMat: 'stone', kind: 'destroy', pct: 50, shots: 5, par: 2, wind: 0, note: '🌉 Каменный мост: выбей пирс или обруши палубу — пролёт сложится сам.' },
+  { name: 'Горячий штурм', shape: 'castle', variant: 1, bMat: 'wood', kind: 'destroy', pct: 45, shots: 6, par: 2, wind: 0, timeLimit: 15, note: '⏱ Замок надо разрушить за 15 секунд после первого выстрела!' },
+  { name: 'Точный расчёт', shape: 'castle', variant: 1, bMat: 'wood', kind: 'depot', pct: 100, shots: 5, par: 2, wind: 4, protect: { max: 15 }, note: '⚠ Склад под двойной охраной: донжон — не больше 15% повреждений, а ветер сносит ядра!' },
 ];
 let siegeMode = false;
 let siegeLevelIdx = -1;
@@ -691,6 +702,7 @@ let siegeShots = 0, siegeFired = 0, siegePct = 0;
 let siegeDone = false, siegeFailed = false, siegeDepotBoom = false;
 let siegeTargets = null;
 let siegeProtectTargets = null, siegeProtectPct = 0;
+let siegeBooms = 0, siegeH0 = 0, siegeFirstShotAt = 0, siegeBrokenGlass = 0;
 let siegeProgress = { unlocked: 0, stars: {} };
 try {
   const sp = JSON.parse(localStorage.getItem('towerSiege') || '{}');
@@ -718,6 +730,9 @@ function siegeObjectiveText(L) {
     breach: `пробей южную стену (${L.pct}%)`,
     depot: 'взорви пороховой склад во дворе (попади в бочки!)',
     target: 'уничтожь цель на самой вершине (золотой маячок)',
+    chain: `подорви цепочку из ${L.need} бочек на платформе храма`,
+    clean: `разрушь ${L.pct}% — но не разбей больше ${L.maxBroken} стекол`,
+    crush: `урони высоту постройки на ${L.pct}%`,
   }[L.kind] || '';
 }
 
@@ -760,6 +775,10 @@ function materialNotes(comp, L) {
   if (L.protect) n.push(`⚠ Донжон можно повредить не больше чем на ${L.protect.max}% — иначе провал!`);
   if (L.wind) n.push('🌬 Ветер сносит ядра вбок: чем дальше цель — тем больше поправка');
   if (L.forceCmat) n.push(`🔒 Арсенал ограничен уровнем: только «${CORE_MATS[L.forceCmat].label}»`);
+  if (L.kind === 'chain') n.push('🧨 Бочки стоят на платформе храма: попади в любую — цепочка сработает сама');
+  if (L.kind === 'clean') n.push(`🔷 Стекло: разбито может быть не больше ${L.maxBroken} кусков. Медленные удары в центр сдвигают храм, не разбивая его`);
+  if (L.kind === 'crush') n.push('💡 Бей в середину основания: башня сложится ступенями');
+  if (L.timeLimit) n.push(`⏱ Успей за ${L.timeLimit} секунд после первого выстрела!`);
   return n;
 }
 
@@ -776,7 +795,7 @@ function updateSiegeInfo() {
     `«<b>${L.name}</b>» — ${siegeObjectiveText(L)}<br>` +
     `🏗 Состав: ${chips}${comp.wedges ? ` · 🔺 клиньев: ${comp.wedges}` : ''} (всего ${comp.total})<br>` +
     `🎯 Выстрелов: ${L.shots} (★★★ — за ${L.par})${windTxt}` +
-    (notes.length ? `<br>${notes.join('<br>')}` : '');
+    (notes.length ? `<br>${notes.join('<br>')}` : '') + (L.note ? `<br>${L.note}` : '');
 }
 
 function computeSiegeTargets(L) {
@@ -798,12 +817,15 @@ async function buildSiegeLevel(idx) {
   const L = SIEGE_LEVELS[idx];
   if (!L) return;
   siegeLevelIdx = idx;
+  selectedLevel = idx; // подсветка сетки — за играемой миссией
   params.shape = L.shape; params.variant = L.variant; params.bMat = L.bMat;
   if (L.forceCmat) params.cMat = L.forceCmat;
   siegeShots = L.shots; siegeFired = 0; siegePct = 0;
   siegeDone = false; siegeFailed = false; siegeDepotBoom = false;
+  siegeBooms = 0; siegeFirstShotAt = 0; siegeBrokenGlass = 0;
   await rebuild();
   siegeTargets = computeSiegeTargets(L);
+  siegeH0 = sim.height || towerH || 10;
   siegeProtectTargets = L.protect ? computeSiegeTargets({ ...L, kind: 'tower' }) : null;
   siegeProtectPct = 0;
   // золотой маячок над целью (точность/склад): позиция — центроид целей или склада
@@ -815,14 +837,52 @@ async function buildSiegeLevel(idx) {
   } else if (L.kind === 'depot') {
     beaconY = 2.2;
     beacon.position.set(0, beaconY, 6.2);
+  } else if (L.kind === 'crush' || L.kind === 'chain') {
+    beaconY = siegeH0 + 1.6;
+    beacon.position.set(0, beaconY, 0);
   }
   if (L.kind === 'depot') {
     // склад — три бочки в южной части двора: между донжоном (±4м) и стеной
     for (const [x, z] of [[0, 6.8], [2.2, 5.4], [-2.2, 5.4]]) placeBarrel(x, z, { depot: true });
   }
+  if (L.kind === 'chain') {
+    // платформа храма (верх плит y=1.0) + земля перед ступенями: шаг цепочки ≤4.7м
+    const spots = [[4, 3, 1.34], [-4, 3, 1.34], [4, -3, 1.34], [-4, -3, 1.34], [0, 3, 1.34], [0, -3, 1.34], [2.5, 7, 0.34], [-2.5, 7, 0.34]];
+    for (const [x, z, y] of spots) placeBarrel(x, z, { y });
+  }
+  renderSiegeLevels(); // подсветка — за играемой миссией
   $('btnFire').disabled = false;
-  toast(`🏰 «${L.name}»: ${siegeObjectiveText(L)} · выстрелов: ${L.shots}`, 3800);
+  toast(`🏰 «${L.name}»: ${siegeObjectiveText(L)} · выстрелов: ${L.shots}`, 11400); // условия — втрое дольше
+  updateObjBar(0);
   updateStats();
+}
+
+
+// Верхняя плашка условий победы: видна весь бой, обновляет прогресс живьём.
+function updateObjBar(pct, state) {
+  const el = $('objBar');
+  if (!el) return;
+  if (!siegeMode || siegeLevelIdx < 0) { el.classList.add('hidden'); return; }
+  const L = SIEGE_LEVELS[siegeLevelIdx];
+  const head = state === true ? '🏆 ' : state === false ? '💀 ' : '🏰 ';
+  let t = '';
+  if (L.kind === 'destroy') t = `${head}«${L.name}»: разрушено ${pct}% / ${L.pct}%`;
+  else if (L.kind === 'tower') t = `${head}«${L.name}»: верх донжона ${pct}% / ${L.pct}%`;
+  else if (L.kind === 'breach') t = `${head}«${L.name}»: стена ${pct}% / ${L.pct}%`;
+  else if (L.kind === 'target') t = `${head}«${L.name}»: ${pct >= 100 ? 'цель уничтожена!' : 'цель на вершине цела — целься в маячок'}`;
+  else if (L.kind === 'depot') t = `${head}«${L.name}»: ${siegeDepotBoom ? 'склад взорван!' : 'попади ядром в бочки во дворе!'}`;
+  else if (L.kind === 'chain') t = `${head}«${L.name}»: цепочка ${Math.min(siegeBooms, L.need)} / ${L.need} бочек`;
+  else if (L.kind === 'clean') t = `${head}«${L.name}»: разрушено ${pct}% / ${L.pct}% · 🔷 разбито ${siegeBrokenGlass} / ${L.maxBroken}`;
+  else if (L.kind === 'crush') t = `${head}«${L.name}»: высота упала на ${pct}% / ${L.pct}%`;
+  else t = `${head}«${L.name}»`;
+  if (L.protect) t += ` · 🛡 донжон ${siegeProtectPct}% (≤${L.protect.max}%)`;
+  if (L.timeLimit && siegeFirstShotAt && state === undefined) {
+    const left = Math.max(0, Math.ceil(L.timeLimit - (performance.now() - siegeFirstShotAt) / 1000));
+    t += ` · ⏱ ${left}с`;
+  }
+  if (state === undefined) t += ` · 🎯 осталось: ${siegeShots}`;
+  el.textContent = t;
+  el.classList.remove('hidden');
 }
 
 function siegeTick() {
@@ -831,6 +891,16 @@ function siegeTick() {
   let pct = 0;
   if (L.kind === 'depot') {
     pct = siegeDepotBoom ? 100 : 0;
+  } else if (L.kind === 'chain') {
+    pct = Math.min(100, Math.round(100 * siegeBooms / (L.need || 1)));
+  } else if (L.kind === 'crush') {
+    let mh = 0;
+    for (let i = 0; i < sim.count; i++) {
+      if (sim.broken[i]) continue;
+      const t = sim.pos[i * 3 + 1] + sim.half[i * 3 + 1];
+      if (t > mh) mh = t;
+    }
+    pct = siegeH0 > 0 ? Math.max(0, Math.round(100 * (1 - mh / siegeH0))) : 0;
   } else if (siegeTargets && siegeTargets.length) {
     let done = 0;
     for (let k = 0; k < siegeTargets.length; k++) {
@@ -841,16 +911,32 @@ function siegeTick() {
     pct = Math.round(100 * done / siegeTargets.length);
   }
   siegePct = pct;
+  if (L.kind === 'clean') {
+    let bg = 0;
+    for (let i = 0; i < sim.count; i++) if (sim.broken[i] && sim.matCode[i] === MAT_CODE.glass) bg++;
+    siegeBrokenGlass = bg;
+  }
+  updateObjBar(pct);
+  if (L.kind === 'clean' && siegeBrokenGlass > (L.maxBroken ?? 0)) {
+    siegeDone = true; siegeFailed = true;
+    $('btnFire').disabled = true;
+    sfx.boom();
+    toast(`💥 Слишком много стекла разбито (${siegeBrokenGlass} из ${L.maxBroken}) — «${L.name}» провалена. Целься медленнее и в центр!`, 11400);
+    updateObjBar(pct, false);
+    return;
+  }
   if (pct >= L.pct) {
     siegeDone = true;
     const stars = siegeFired <= L.par ? 3 : siegeFired <= L.par + 2 ? 2 : 1;
     if (stars > (siegeProgress.stars[siegeLevelIdx] || 0)) siegeProgress.stars[siegeLevelIdx] = stars;
     siegeProgress.unlocked = Math.min(SIEGE_LEVELS.length - 1, Math.max(siegeProgress.unlocked, siegeLevelIdx + 1));
     saveSiegeProgress();
+    selectedLevel = Math.min(SIEGE_LEVELS.length - 1, siegeLevelIdx + 1); // подсветка — на следующую миссию
     renderSiegeLevels();
     $('btnFire').disabled = true;
     sfx.boom();
-    toast(`🏆 «${L.name}» взят! ${'★'.repeat(stars)}${'☆'.repeat(3 - stars)} · выстрелов: ${siegeFired}. Следующий — в ⚙ меню`, 5000);
+    toast(`🏆 «${L.name}» взят! ${'★'.repeat(stars)}${'☆'.repeat(3 - stars)} · выстрелов: ${siegeFired}. Следующая миссия уже подсвечена в ⚙ меню`, 8000);
+    updateObjBar(pct, true);
     return;
   }
   if (L.protect && siegeProtectTargets && siegeProtectTargets.length) {
@@ -865,13 +951,24 @@ function siegeTick() {
       siegeDone = true; siegeFailed = true;
       $('btnFire').disabled = true;
       sfx.boom();
-      toast(`💥 Донжон повреждён на ${siegeProtectPct}% (можно ${L.protect.max}%) — миссия провалена. Целься точнее: в бочки, не в башню!`, 5000);
+      toast(`💥 Донжон повреждён на ${siegeProtectPct}% (можно ${L.protect.max}%) — миссия провалена. Целься точнее: в бочки, не в башню!`, 11400);
+      updateObjBar(pct, false);
       return;
     }
   }
+  if (L.timeLimit && siegeFirstShotAt && pct < L.pct &&
+      performance.now() - siegeFirstShotAt > L.timeLimit * 1000) {
+    siegeDone = true; siegeFailed = true;
+    $('btnFire').disabled = true;
+    sfx.boom();
+    toast(`⏱ Время вышло! «${L.name}» устоял (${pct}% из ${L.pct}%). Первая же пробоина в основание — и замок сам сложится быстрее.`, 11400);
+    updateObjBar(pct, false);
+    return;
+  }
   if (siegeShots <= 0 && siegeFired > 0 && !siegeFailed && sim.isIdle()) {
     siegeFailed = true;
-    toast(`💀 «${L.name}» устоял (${pct}% из ${L.pct}%). Открой ⚙ и попробуй снова — другой снаряд или целься в слабые места!`, 5000);
+    toast(`💀 «${L.name}» устоял (${pct}% из ${L.pct}%). Открой ⚙ и попробуй снова — другой снаряд или целься в слабые места!`, 8000);
+    updateObjBar(pct, false);
   }
 }
 
@@ -893,7 +990,7 @@ function checkCoreBarrels() {
 }
 
 
-/* ================= маячок цели и пунктир траектории (v2.7.1) ================= */
+/* ================= маячок цели и пунктир траектории (v2.8.0) ================= */
 const beacon = new THREE.Mesh(
   new THREE.TorusGeometry(1.2, 0.09, 10, 36),
   new THREE.MeshBasicMaterial({ color: 0xffc93c }),
@@ -941,7 +1038,7 @@ function updateTrajectory() {
   trajGeo.attributes.position.needsUpdate = true;
 }
 
-/* ================= пыль и вспышки (v2.7.1) ================= */
+/* ================= пыль и вспышки (v2.8.0) ================= */
 const DUST_MAX = 900;
 const dustPos = new Float32Array(DUST_MAX * 3);
 const dustCol = new Float32Array(DUST_MAX * 3);
@@ -1224,7 +1321,8 @@ function syncUI() {
   renderVariants();
   set('rCore', params.coreR);    put('vCore', params.coreR.toFixed(1) + ' м');
   set('rSpeed', params.speed);   put('vSpeed', params.speed + ' м/с');
-  document.querySelectorAll('.shp').forEach((b) =>
+  document.querySelectorAll('.shp').forEach((b) => {
+    if (b.closest('#siegeLevels')) return; // подсветку миссий ведёт только renderSiegeLevels
     b.classList.toggle('active',
       b.dataset.shape === params.shape ||
       b.dataset.bmat === params.bMat ||
@@ -1232,7 +1330,8 @@ function syncUI() {
       b.dataset.p === params.proj ||
       // варианты (v2.4.1): dataset.variant есть только у их кнопок — без этого
       // условия общий цикл снимал active сразу после renderVariants()
-      (b.dataset.variant !== undefined && +b.dataset.variant === params.variant)));
+      (b.dataset.variant !== undefined && +b.dataset.variant === params.variant));
+  });
   // у полностью комбинированных пресетов (sim: combo) выбор материала не нужен —
   // состав уже смешан; у однородных (кубики, обычная дженга, дома) — оставляем
   const preset = (PRESETS[params.shape] || [])[params.variant];
@@ -1309,7 +1408,7 @@ on('projs', 'click', (e) => {
 
 on('optBarrels', 'click', () => {
   barrelMode = !barrelMode;
-  if (barrelMode && siegeMode) { siegeMode = false; siegeLevelIdx = -1; siegeTargets = null; $('btnFire').disabled = !built; }
+  if (barrelMode && siegeMode) { siegeMode = false; siegeLevelIdx = -1; siegeTargets = null; $('btnFire').disabled = !built; const ob = $('objBar'); if (ob) ob.classList.add('hidden'); }
   setCrosshair(!barrelMode && built);
   syncUI();
   if (barrelMode) toast('Режим бочек: тапай по земле — бочки встанут. Потом кнопка ВЗРЫВ 💥', 3200);
@@ -1333,6 +1432,7 @@ on('optSiege', 'click', () => {
   } else {
     siegeLevelIdx = -1; siegeTargets = null;
     $('btnFire').disabled = !built;
+    const ob = $('objBar'); if (ob) ob.classList.add('hidden');
     toast('Песочница: строй и стреляй свободно', 2000);
   }
   syncUI();
