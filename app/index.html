@@ -13,7 +13,7 @@
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" href="./icons/icon-192.png" sizes="192x192">
 <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
-<link rel="stylesheet" href="./css/style.css?v=2.5.1">
+<link rel="stylesheet" href="./css/style.css?v=2.6.0">
 </head>
 <body>
 <canvas id="scene"></canvas>
@@ -45,7 +45,7 @@
     <input id="rSpeed" type="range" min="15" max="150" step="5" value="40" inputmode="none" data-unit=" м/с">
   </div>
 
-  <div class="row-label">Конфигурация башни</div>
+  <div class="row-label" id="shpLabel">Конфигурация башни</div>
   <div class="shapes" id="shapes">
     <button class="shp" data-shape="ring">Кольцо</button>
     <button class="shp" data-shape="solid">Сплошная</button>
@@ -57,7 +57,7 @@
     <button class="shp" data-shape="twin">Два замка</button>
   </div>
 
-  <div class="row-label">Вариант строения</div>
+  <div class="row-label" id="varLabel">Вариант строения</div>
   <div class="shapes variants" id="variants"></div>
 
   <div class="row-label" id="bmatLabel">Материал блоков</div>
@@ -86,6 +86,14 @@
   <div class="opts">
     <button id="optSound" class="opt">🔊 Звук</button>
     <button id="optBarrels" class="opt">🛢 Бочки</button>
+    <button id="optSiege" class="opt">🏰 Осада</button>
+  </div>
+
+  <div id="siegeBox" class="hidden">
+    <div class="row-label">🏰 Кампания «Осада» — выбери уровень</div>
+    <div class="shapes siege-grid" id="siegeLevels"></div>
+    <div id="siegeInfo" class="note">Выбери уровень и жми «В бой». Выстрелов ограниченное число:: целься перекрестием, как обычно.</div>
+    <button id="btnSiegeStart" class="build">⚔️&nbsp; В бой!</button>
   </div>
 
   <button id="btnBuild" class="build">🧱&nbsp; Построить башню</button>
@@ -108,7 +116,7 @@
   }
 }
 </script>
-<script type="module" src="./js/main.js?v=2.5.1"></script>
+<script type="module" src="./js/main.js?v=2.6.0"></script>
 <script>
 window.__towerBooted = false;
 if ('serviceWorker' in navigator) {
