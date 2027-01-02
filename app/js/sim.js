@@ -47,7 +47,11 @@ export const BLOCK_MATS = {
   wood:  { label: 'Дерево', density: 650,  friction: 0.55 },
   stone: { label: 'Камень', density: 2500, friction: 0.72 },
   ice:   { label: 'Лёд',    density: 900,  friction: 0.18 },
+  glass: { label: 'Стекло', density: 2500, friction: 0.35 },
 };
+
+// коды материалов кусков (для хрупкости и цвета): 0 — материал постройки, далее по BLOCK_MATS
+const MAT_CODE = { wood: 1, stone: 2, ice: 3, glass: 4 };
 export const CORE_MATS = {
   iron:    { label: 'Чугун',    density: 7800 },
   wolfram: { label: 'Вольфрам', density: 19300 },
@@ -62,6 +66,8 @@ function finishLayout(all, n) {
   const pts = all.slice(0, n).map((p) => ({
     x: p.x, y: p.y, z: p.z,
     hx: p.hx ?? 0.5, hy: p.hy ?? 0.5, hz: p.hz ?? 0.5,
+    wedge: !!p.wedge, rotY: p.rotY || 0,
+    mat: p.mat || null, // null — материал выбранной постройки; иначе свой (комбо-замки)
   }));
   let maxTop = 0, extent = 0;
   for (const p of pts) {
@@ -208,6 +214,7 @@ function layoutJenga(n, opts = {}) {
   const all = [];
   for (let l = 0; l < layers; l++) {
     const y = 0.5 + l;
+    const mat = opts.combo ? ['wood', 'stone', 'glass'][l % 3] : undefined;
     const alongX = l % 2 === 0;
     const lenSide = alongX ? sx : sz;   // длина ряда балок
     const rows = alongX ? sz : sx;      // число рядов в слое
@@ -222,8 +229,8 @@ function layoutJenga(n, opts = {}) {
         if (len > remain) len = remain;
         if (remain - len > 0 && remain - len < 1) len = remain; // без осколков <1 м
         const cen = pos + len / 2;
-        if (alongX) all.push({ x: cen, y, z: c, hx: len / 2, hy: 0.5, hz: 0.5 });
-        else all.push({ x: c, y, z: cen, hx: 0.5, hy: 0.5, hz: len / 2 });
+        if (alongX) all.push({ x: cen, y, z: c, hx: len / 2, hy: 0.5, hz: 0.5, mat });
+        else all.push({ x: c, y, z: cen, hx: 0.5, hy: 0.5, hz: len / 2, mat });
         pos += len;
         seg++;
       }
@@ -237,23 +244,34 @@ function layoutJenga(n, opts = {}) {
 // в центре — донжон из плит 2×1×2 со ступенчатой крышей. Масштаб растёт с n,
 // число элементов при этом в разы меньше кубического аналога (потолок 2000).
 function layoutCastle(n, style = 1) {
-  // стили замков (v2.4.0): 0 «Домик» — классика в миниатюре; 1 «Замок»/«Двубашенный»
-  // база; 2 — с двумя внутренними башнями; 3 «Крепость» — угловые башни выше
-  // стен + широкие ворота; 4 «Цитадель» — всё сразу и зубцы в два ряда.
-  const ST = [
-    { boots: 0, boost: 0, towers: false, gate: 1.5, merlonRows: 1 },
-    { boots: 0, boost: 0, towers: false, gate: 1.5, merlonRows: 1 },
-    { boots: 0, boost: 1, towers: true, gate: 1.5, merlonRows: 1 },
-    { boots: 2, boost: 2, towers: false, gate: 2.5, merlonRows: 1 },
-    { boots: 2, boost: 2, towers: true, gate: 2.5, merlonRows: 2 },
-  ][style] || { boots: 0, boost: 0, towers: false, gate: 1.5, merlonRows: 1 };
   const c = Math.round(clamp(Math.sqrt(n / 8), 4, 16)); // полусторона периметра
   let H = Math.round(clamp(c, 6, 16));
   if (H % 2) H++; // чётная высота: угловые столбы ложатся ровно по 2 м
   const all = [];
-  const P = (x, y, z, hx, hy, hz) => all.push({ x, y, z, hx, hy, hz });
+  castlePieces(c, H, style, 0, 0, all);
+  const out = finishLayout(all, Infinity);
+  if (out.pts.length > 2000) out.pts.length = 2000;
+  return out;
+}
+
+// один замок кусками в массив all со сдвигом центра (ox,oz) — для «Двойного замка».
+// Стили (v2.4.0): 0 «Домик»; 1 «Замок» (комбо-материалы v2.5.0); 2 — внутренние
+// башни; 3 «Крепость» — угловые башни выше стен + широкие ворота; 4 «Цитадель»
+// (комбо, всё сразу, зубцы в два ряда). combo: стены/зубцы — камень, столбы и
+// крыша — дерево, донжон слоями камень/стекло/дерево.
+function castlePieces(c, H, style, ox, oz, all) {
+  const ST = [
+    { boots: 0, boost: 0, towers: false, gate: 1.5, merlonRows: 1, combo: false },
+    { boots: 0, boost: 0, towers: false, gate: 1.5, merlonRows: 1, combo: true },
+    { boots: 0, boost: 1, towers: true, gate: 1.5, merlonRows: 1, combo: false },
+    { boots: 2, boost: 2, towers: false, gate: 2.5, merlonRows: 1, combo: false },
+    { boots: 2, boost: 2, towers: true, gate: 2.5, merlonRows: 2, combo: true },
+  ][style] || { boots: 0, boost: 0, towers: false, gate: 1.5, merlonRows: 1, combo: false };
+  const wm = ST.combo ? 'stone' : undefined; // материал стен комбо-замка
+  const pm = ST.combo ? 'wood' : undefined;  // материал столбов/крыш комбо-замка
+  const P = (x, y, z, hx, hy, hz, mat) => all.push({ x: x + ox, y, z: z + oz, hx, hy, hz, mat });
   // ряд балок вдоль X от x0 до x1 (края), первый отрезок — заданной длины (сдвиг кладки)
-  function runX(z, y, x0, x1, firstLen) {
+  function runX(z, y, x0, x1, firstLen, mat) {
     let pos = x0, first = true;
     while (pos < x1 - 1e-9) {
       let len = first && firstLen ? firstLen : 3;
@@ -261,11 +279,11 @@ function layoutCastle(n, style = 1) {
       const remain = x1 - pos;
       if (len > remain) len = remain;
       if (remain - len > 0 && remain - len < 1) len = remain;
-      P(pos + len / 2, y, z, len / 2, 0.5, 0.5);
+      P(pos + len / 2, y, z, len / 2, 0.5, 0.5, mat);
       pos += len;
     }
   }
-  function runZ(x, y, z0, z1, firstLen) {
+  function runZ(x, y, z0, z1, firstLen, mat) {
     let pos = z0, first = true;
     while (pos < z1 - 1e-9) {
       let len = first && firstLen ? firstLen : 3;
@@ -273,7 +291,7 @@ function layoutCastle(n, style = 1) {
       const remain = z1 - pos;
       if (len > remain) len = remain;
       if (remain - len > 0 && remain - len < 1) len = remain;
-      P(x, y, pos + len / 2, 0.5, 0.5, len / 2);
+      P(x, y, pos + len / 2, 0.5, 0.5, len / 2, mat);
       pos += len;
     }
   }
@@ -281,33 +299,33 @@ function layoutCastle(n, style = 1) {
   for (let l = 0; l < H; l++) {
     const y = 0.5 + l;
     const first = l % 2 ? 2 : 3;
-    runX(-c, y, e0, e1, first);                       // северная стена
-    runZ(-c, y, e0, e1, first);                       // западная
-    runZ(c, y, e0, e1, first);                        // восточная
+    runX(-c, y, e0, e1, first, wm);                   // северная стена
+    runZ(-c, y, e0, e1, first, wm);                   // западная
+    runZ(c, y, e0, e1, first, wm);                    // восточная
     if (l < 3) {                                      // южная с воротами (ширина 2*gate)
-      runX(c, y, e0, -ST.gate, first);
-      runX(c, y, ST.gate, e1, 3);
+      runX(c, y, e0, -ST.gate, first, wm);
+      runX(c, y, ST.gate, e1, 3, wm);
     } else if (l === 3) {                             // перемычка над воротами
-      runX(c, y, e0, -(ST.gate + 1), first);
-      P(0, y, c, ST.gate + 1, 0.5, 0.5);
-      runX(c, y, ST.gate + 1, e1, 3);
+      runX(c, y, e0, -(ST.gate + 1), first, wm);
+      P(0, y, c, ST.gate + 1, 0.5, 0.5, pm);
+      runX(c, y, ST.gate + 1, e1, 3, wm);
     } else {
-      runX(c, y, e0, e1, first);
+      runX(c, y, e0, e1, first, wm);
     }
   }
   // угловые столбы 1×2×1; у «Крепости»/«Цитадели» башни на boots×2 м выше стен
   const cornerTop = Math.min(H + ST.boots * 2, 18);
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
-    for (let base = 0; base < cornerTop; base += 2) P(sx * c, base + 1, sz * c, 0.5, 1, 0.5);
-    P(sx * c, cornerTop + 0.5, sz * c, 0.5, 0.5, 0.5);
+    for (let base = 0; base < cornerTop; base += 2) P(sx * c, base + 1, sz * c, 0.5, 1, 0.5, pm);
+    P(sx * c, cornerTop + 0.5, sz * c, 0.5, 0.5, 0.5, wm);
   }
   // зубцы по верху стен (у «Цитадели» — в два ряда по высоте)
   for (let r = 0; r < ST.merlonRows; r++) {
     for (let t = -c + 1; t <= c - 1; t += 2) {
-      P(t, H + 0.5 + r, -c, 0.5, 0.5, 0.5);
-      P(t, H + 0.5 + r, c, 0.5, 0.5, 0.5);
-      P(-c, H + 0.5 + r, t, 0.5, 0.5, 0.5);
-      P(c, H + 0.5 + r, t, 0.5, 0.5, 0.5);
+      P(t, H + 0.5 + r, -c, 0.5, 0.5, 0.5, wm);
+      P(t, H + 0.5 + r, c, 0.5, 0.5, 0.5, wm);
+      P(-c, H + 0.5 + r, t, 0.5, 0.5, 0.5, wm);
+      P(c, H + 0.5 + r, t, 0.5, 0.5, 0.5, wm);
     }
   }
   // донжон в центре: плиты 2×1×2, ступенчатая крыша; общая высота ≤16 м
@@ -315,25 +333,27 @@ function layoutCastle(n, style = 1) {
   const Hd = Math.min(H + 2 + ST.boost, 14);
   for (let l = 0; l < Hd; l++) {
     const y = 0.5 + l;
+    // комбо-донжон: нижняя треть — камень, средняя — стекло, верх — дерево
+    const dmat = ST.combo ? (l < Hd / 3 ? 'stone' : l < (2 * Hd) / 3 ? 'glass' : 'wood') : undefined;
     for (let gx = -(dn - 1); gx <= dn - 1; gx += 2)
       for (let gz = -(dn - 1); gz <= dn - 1; gz += 2)
-        P(gx, y, gz, 1, 0.5, 1);
+        P(gx, y, gz, 1, 0.5, 1, dmat);
   }
-  P(0, Hd + 0.5, 0, 1.5, 0.5, 1.5);        // крыша: широкая плита 3×1×3
-  P(0, Hd + 1.5, 0, 1, 0.5, 1);            // плита 2×1×2
-  P(0, Hd + 2.5, 0, 0.5, 0.5, 0.5);        // финиал-кубик
+  P(0, Hd + 0.5, 0, 1.5, 0.5, 1.5, pm);    // крыша: широкая плита 3×1×3
+  P(0, Hd + 1.5, 0, 1, 0.5, 1, pm);        // плита 2×1×2
+  P(0, Hd + 2.5, 0, 0.5, 0.5, 0.5, pm);    // финиал-кубик
   // внутренние башни по диагонали («Двубашенный»/«Цитадель»): колонны плит 2×1×2
   if (ST.towers && c >= 9) {
     const Ht = Math.min(H + 3, 15);
     for (const [tx, tz] of [[-(c - 3), -(c - 3)], [c - 3, c - 3]]) {
-      for (let l = 0; l < Ht; l++) P(tx, 0.5 + l, tz, 1, 0.5, 1);
-      P(tx, Ht + 0.5, tz, 1.5, 0.5, 1.5);
-      P(tx, Ht + 1.5, tz, 0.5, 0.5, 0.5);
+      for (let l = 0; l < Ht; l++) {
+        const tmat = ST.combo ? (l % 2 ? 'glass' : 'stone') : undefined;
+        P(tx, 0.5 + l, tz, 1, 0.5, 1, tmat);
+      }
+      P(tx, Ht + 0.5, tz, 1.5, 0.5, 1.5, pm);
+      P(tx, Ht + 1.5, tz, 0.5, 0.5, 0.5, pm);
     }
   }
-  const out = finishLayout(all, Infinity);
-  if (out.pts.length > 2000) out.pts.length = 2000;
-  return out;
 }
 
 export const LAYOUTS = { ring: layoutRing, solid: layoutSolid, pyramid: layoutPyramid, wall: layoutWall, jenga: layoutJenga, castle: layoutCastle };
@@ -341,6 +361,164 @@ export const LAYOUTS = { ring: layoutRing, solid: layoutSolid, pyramid: layoutPy
 /* Пресеты (v2.4.0): у каждого типа строения 5 готовых вариантов вместо
    ползунка количества блоков. n — объём-цель генератора (для замка/дженги
    это не число элементов: куски крупнее, элементов выходит меньше). */
+// Дом с настоящей островерхой клиновой крышей (v2.5.0): стены из балок,
+// угловые столбы, стяжки под крышей, крыша — один треугольный клин-призма.
+// Клин опирается основанием на переднюю/заднюю стены и стяжки: центр масс
+// на середине пролёта, скаты смотрят в ±z (конёк вдоль X). Поворот a — 0 или π/2.
+function hutPieces(all, cx, cz, a, wx, wz, wallH, roofH, roofMat) {
+  const cs = Math.cos(a), sn = Math.sin(a);
+  const swap = Math.abs(sn) > 0.5;
+  const P = (x, y, z, hx, hy, hz, mat, wedge, rotY) => {
+    const wxp = cx + x * cs + z * sn, wzp = cz - x * sn + z * cs;
+    all.push({
+      x: wxp, y, z: wzp,
+      hx: swap && !wedge ? hz : hx, hy, hz: swap && !wedge ? hx : hz,
+      mat, wedge: !!wedge, rotY: rotY || 0,
+    });
+  };
+  // стены как у замка: балки МЕЖДУ угловыми столбами (без перекрытий), кладка
+  // со сдвигом; передняя — с дверным проёмом внизу и перемычкой над ним
+  const ex0 = -(wx / 2 - 1), ex1 = wx / 2 - 1;
+  const ez0 = -(wz / 2 - 1), ez1 = wz / 2 - 1;
+  const fx = wx / 2 - 0.5, fz = wz / 2 - 0.5;
+  for (let l = 0; l < wallH; l++) {
+    const y = 0.5 + l, first = l % 2 ? 1 : 2;
+    const runs = [
+      { axis: 'x', fixed: -fz, from: ex0, to: ex1 },
+      { axis: 'z', fixed: -fx, from: ez0, to: ez1 },
+      { axis: 'z', fixed: fx, from: ez0, to: ez1 },
+    ];
+    // передняя стена: дверной проём 3 м на нижних двух рядах, перемычка — на третьем
+    if (l < 2) {
+      runs.push({ axis: 'x', fixed: fz, from: ex0, to: -1.5 });
+      runs.push({ axis: 'x', fixed: fz, from: 1.5, to: ex1 });
+    } else if (l === 2) {
+      runs.push({ axis: 'x', fixed: fz, from: ex0, to: -1.5 });
+      runs.push({ axis: 'x', fixed: fz, from: 1.5, to: ex1 });
+      P(0, y, fz, 1.5, 0.5, 0.5); // перемычка над дверью — на стойках проёма
+    } else {
+      runs.push({ axis: 'x', fixed: fz, from: ex0, to: ex1 });
+    }
+    if (l === 0) { // стойки дверного проёма 1×2×1
+      P(-1, 1, fz, 0.5, 1, 0.5, 'wood');
+      P(1, 1, fz, 0.5, 1, 0.5, 'wood');
+    }
+    for (const r of runs) {
+      let pos = r.from, f = true;
+      while (pos < r.to - 1e-9) {
+        let len = f && first ? first : 3; f = false;
+        const remain = r.to - pos;
+        if (len > remain) len = remain;
+        if (remain - len > 0 && remain - len < 1) len = remain;
+        const cen = pos + len / 2;
+        if (r.axis === 'x') P(cen, y, r.fixed, len / 2, 0.5, 0.5);
+        else P(r.fixed, y, cen, 0.5, 0.5, len / 2);
+        pos += len;
+      }
+    }
+  }
+  // угловые столбы 1×2×1 (дерево в комбо-домах); последний — точно до верха стены
+  for (const sx of [-1, 1]) for (const sz of [-1, 1])
+    for (let base = 0; base < wallH; base += 2) {
+      const len = Math.min(2, wallH - base);
+      P(sx * fx, base + len / 2, sz * fz, 0.5, len / 2, 0.5, 'wood');
+    }
+  // крыша — клин-призма: основание лежит на всех четырёх стенах (контакт по
+  // периметру), свес 0.5 м со всех сторон, конёк вдоль X
+  P(0, wallH + roofH / 2, 0, wx / 2 + 0.5, roofH / 2, wz / 2 + 0.5, roofMat, true, a);
+}
+
+function layoutHut(variant) {
+  const all = [];
+  if (variant === 0) { // Избушка
+    hutPieces(all, 0, 0, 0, 6, 5, 3, 2, 'wood');
+    for (let l = 0; l < 4; l++) P0(all, 5, 0.5 + l, 2, 0.5, 0.5, 0.5, 'wood'); // поленница рядом
+  } else if (variant === 1) { // Дом с крышей: два дома, второй повёрнут
+    hutPieces(all, -7, 0, 0, 8, 6, 4, 2.5, 'stone');
+    hutPieces(all, 7, 1, Math.PI / 2, 7, 6, 3, 2, 'glass');
+  } else if (variant === 2) { // Двор: три дома + забор с воротами
+    hutPieces(all, -9, -8, 0, 7, 6, 3, 2, 'stone');
+    hutPieces(all, 9, -8, 0, 7, 6, 4, 2.5, 'wood');
+    hutPieces(all, 0, 9, Math.PI / 2, 8, 6, 4, 2.5, 'stone');
+    layoutFence(all, 15, 13);
+  } else if (variant === 3) { // Усадьба: большой дом в центре + четыре поменьше
+    hutPieces(all, 0, 0, 0, 10, 7, 5, 3, 'stone');
+    hutPieces(all, -12, -9, 0, 7, 6, 3, 2, 'wood');
+    hutPieces(all, 12, -9, 0, 7, 6, 3, 2, 'glass');
+    hutPieces(all, -12, 9, Math.PI / 2, 7, 6, 4, 2.5, 'stone');
+    hutPieces(all, 12, 9, Math.PI / 2, 7, 6, 4, 2.5, 'wood');
+  } else { // Посёлок: сетка 3×2
+    const roofs = ['stone', 'wood', 'glass'];
+    let k = 0;
+    for (let i = -1; i <= 1; i++) for (let j = 0; j < 2; j++) {
+      hutPieces(all, i * 13, (j - 0.5) * 13, (k % 2) ? Math.PI / 2 : 0, 7, 6, 3 + (k % 3), 2 + (k % 2), roofs[k % 3]);
+      k++;
+    }
+  }
+  return finishLayout(all, Infinity);
+}
+const P0 = (all, x, y, z, hx, hy, hz, mat) => all.push({ x, y, z, hx, hy, hz, mat });
+
+// забор в два ряда балок по прямоугольнику (полуоси ex, ez) с воротами спереди
+function layoutFence(all, ex, ez) {
+  const run = (axis, fixed, from, to, y, mat) => {
+    let pos = from;
+    while (pos < to - 1e-9) {
+      let len = 3;
+      const remain = to - pos;
+      if (len > remain) len = remain;
+      if (remain - len > 0 && remain - len < 1) len = remain;
+      const cen = pos + len / 2;
+      if (Math.abs(cen) < 2 && fixed === ez) { pos += len; continue; } // ворота
+      if (axis === 'x') all.push({ x: cen, y, z: fixed, hx: len / 2, hy: 0.5, hz: 0.5, mat });
+      else all.push({ x: fixed, y, z: cen, hx: 0.5, hy: 0.5, hz: len / 2, mat });
+      pos += len;
+    }
+  };
+  for (const y of [0.5, 1.5]) {
+    run('x', -ez, -ex + 0.5, ex - 0.5, y);
+    run('x', ez, -ex + 0.5, ex - 0.5, y);
+    run('z', -ex, -ez + 0.5, ez - 0.5, y);
+    run('z', ex, -ez + 0.5, ez - 0.5, y);
+  }
+  for (const sx of [-1, 1]) for (const sz of [-1, 1])
+    all.push({ x: sx * ex, y: 1, z: sz * ez, hx: 0.5, hy: 1, hz: 0.5, mat: 'wood' });
+}
+
+// два/три комбо-замка (castlePieces) + колодец-донжон из плит между ними
+function layoutTwin(variant) {
+  const all = [];
+  const well = (x, z, h) => {
+    const wm2 = ['stone', 'glass', 'wood'];
+    for (let l = 0; l < h; l++) P0(all, x, 0.5 + l, z, 1, 0.5, 1, wm2[l % 3]);
+    P0(all, x, h + 0.5, z, 1.5, 0.5, 1.5, 'stone');
+    P0(all, x, h + 1.5, z, 0.5, 0.5, 0.5, 'wood');
+  };
+  const pair = (c, H, gap, style) => {
+    const ox = c + gap / 2;
+    castlePieces(c, H, style, -ox, 0, all);
+    castlePieces(c, H, style, ox, 0, all);
+    well(0, 0, H + 2);
+  };
+  if (variant === 0) pair(4, 6, 6, 1);
+  else if (variant === 1) pair(5, 8, 7, 4);
+  else if (variant === 2) pair(6, 10, 8, 4);
+  else if (variant === 3) { // три замка треугольником
+    castlePieces(4, 6, 1, -8, -6, all);
+    castlePieces(4, 6, 1, 8, -6, all);
+    castlePieces(4, 6, 1, 0, 9, all);
+    well(0, -2, 9);
+  } else { // три замка XL треугольником
+    castlePieces(6, 10, 4, -13, -9, all);
+    castlePieces(6, 10, 4, 13, -9, all);
+    castlePieces(6, 10, 4, 0, 13, all);
+    well(0, -3, 13);
+  }
+  const out = finishLayout(all, Infinity);
+  if (out.pts.length > 5000) out.pts.length = 5000;
+  return out;
+}
+
 export const PRESETS = {
   ring: [
     { name: 'Кружок', n: 200 },
@@ -379,10 +557,24 @@ export const PRESETS = {
   ],
   jenga: [
     { name: 'Башенка', n: 300 },
-    { name: 'Дженга', n: 800 },
+    { name: 'Дженга', n: 800, opts: { combo: true } },
     { name: 'Широкая', n: 1600, opts: { sx: 20, sz: 8, layersCap: 10 } },
-    { name: 'Высокая', n: 2200, opts: { sx: 6, sz: 6, layersCap: 24 } },
+    { name: 'Высокая', n: 2200, opts: { sx: 6, sz: 6, layersCap: 24, combo: true } },
     { name: 'Дженга XL', n: 5000 },
+  ],
+  hut: [ // дома с настоящими островерхими клиновыми крышами (v2.5.0)
+    { name: 'Избушка', n: 0, gen: 'hut', variant: 0 },
+    { name: 'Дом с крышей', n: 0, gen: 'hut', variant: 1 },
+    { name: 'Двор', n: 0, gen: 'hut', variant: 2 },
+    { name: 'Усадьба', n: 0, gen: 'hut', variant: 3 },
+    { name: 'Посёлок', n: 0, gen: 'hut', variant: 4 },
+  ],
+  twin: [ // несколько комбо-замков рядом + колодец-донжон между ними
+    { name: 'Двойной замок', n: 0, gen: 'twin', variant: 0 },
+    { name: 'Двойной замок+', n: 0, gen: 'twin', variant: 1 },
+    { name: 'Двойной замок XL', n: 0, gen: 'twin', variant: 2 },
+    { name: 'Три замка', n: 0, gen: 'twin', variant: 3 },
+    { name: 'Три замка XL', n: 0, gen: 'twin', variant: 4 },
   ],
 };
 
@@ -397,6 +589,8 @@ const PRESET_GENS = {
   wallStairs: (n) => layoutWallStairs(n),
   castle: (n, p) => layoutCastle(n, p.style ?? 1),
   jenga: (n, p) => layoutJenga(n, p.opts || {}),
+  hut: (n, p) => layoutHut(p.variant ?? 0),
+  twin: (n, p) => layoutTwin(p.variant ?? 0),
 };
 
 export function getPreset(shape, idx) {
@@ -477,6 +671,14 @@ export class TowerSim {
     this.quat = new Float32Array(0);
     this.home = new Float32Array(0);
     this.half = new Float32Array(0);
+    this.wedgeFlag = new Uint8Array(0);  // 1 — кусок-клин (рендеру: второй InstancedMesh)
+    this.matCode = new Uint8Array(0);    // материал каждого куска (хрупкость)
+    this.broken = new Uint8Array(0);     // рассыпался от удара: тело удалено, меш скрыт
+    this.brokenList = [];                // индексы, сломанные в этом кадре (пыль/счётчик в main)
+    this.fragileIdx = [];                // индексы хрупких кусков (стекло/дерево/камень под вольфрам)
+    this._isFrag = new Uint8Array(0);    // флаг хрупкости по индексу (быстрый доступ в шаге)
+    this._fragPrev = new Float32Array(0);// скорость куска на прошлом шаге (детект посадки)
+    this._fragSp = new Float32Array(0);  // скорость куска на этом шаге
     this.counted = new Uint8Array(0);
     this.wakeMark = new Float32Array(0);  // disp², при котором последний раз будили соседей
     this.dirtyStamp = new Uint32Array(0);
@@ -510,6 +712,7 @@ export class TowerSim {
   beginFrame() {
     this._epoch++;
     this.dirtyList.length = 0;
+    // brokenList НЕ чистим здесь: его забирает main (пыль/скрытие инстансов)
   }
 
   build(shape, n, bmatId) {
@@ -546,9 +749,19 @@ export class TowerSim {
     this.quat = new Float32Array(count * 4);
     this.home = new Float32Array(count * 3);
     this.half = new Float32Array(count * 3); // полуоси кусков (для рендера и порогов пола)
+    this.wedgeFlag = new Uint8Array(count);
+    this.matCode = new Uint8Array(count);
+    this.broken = new Uint8Array(count);
+    this.brokenList = [];
+    this.fragileIdx = [];
+    this._isFrag = new Uint8Array(count);
+    this._fragPrev = new Float32Array(count);
+    this._fragSp = new Float32Array(count);
     this.wakeMark = new Float32Array(count);
     this.counted = new Uint8Array(count);
     this.dirtyStamp = new Uint32Array(count);
+    const _pieceR = new Float32Array(count); // радиус описанной сферы (проверки попаданий ядра)
+    this._pieceR = _pieceR;
 
     // Соседство для будилки — по занятым ячейкам 0.5 м: кусок регистрируется во
     // всех своих ячейках, соседи — куски в соседних по грани ячейках. Для
@@ -556,9 +769,11 @@ export class TowerSim {
     // без изменений логики пробуждения (потерял опору — буди тех, кто сверху).
     const cells = new Map();
     layout.pts.forEach((p, i) => {
-      const x0 = Math.round((p.x - p.hx) * 2), x1 = Math.round((p.x + p.hx) * 2) - 1;
+      const cs = Math.abs(Math.cos(p.rotY || 0)), sn = Math.abs(Math.sin(p.rotY || 0));
+      const ex = cs * p.hx + sn * p.hz, ez = sn * p.hx + cs * p.hz; // AABB повёрнутого куска
+      const x0 = Math.round((p.x - ex) * 2), x1 = Math.round((p.x + ex) * 2) - 1;
       const y0 = Math.round((p.y - p.hy) * 2), y1 = Math.round((p.y + p.hy) * 2) - 1;
-      const z0 = Math.round((p.z - p.hz) * 2), z1 = Math.round((p.z + p.hz) * 2) - 1;
+      const z0 = Math.round((p.z - ez) * 2), z1 = Math.round((p.z + ez) * 2) - 1;
       for (let cx = x0; cx <= x1; cx++) for (let cy = y0; cy <= y1; cy++) for (let cz = z0; cz <= z1; cz++) {
         const k = cx + ',' + cy + ',' + cz;
         let arr = cells.get(k);
@@ -580,7 +795,10 @@ export class TowerSim {
     this.neighbors = nbSets.map((s) => [...s]);
 
     layout.pts.forEach((pt, i) => {
-      const h = e.addBoxSized(pt.x, pt.y, pt.z, pt.hx, pt.hy, pt.hz, bm.density, bm.friction);
+      const pm = BLOCK_MATS[pt.mat] || bm; // свой материал куска (комбо) или постройки
+      const h = pt.wedge
+        ? e.addWedge(pt.x, pt.y, pt.z, pt.hx, pt.hy, pt.hz, pm.density, pm.friction, pt.rotY || 0)
+        : e.addBoxSized(pt.x, pt.y, pt.z, pt.hx, pt.hy, pt.hz, pm.density, pm.friction);
       this.blocks.push({ h });
       this.handleIdx.set(h.handle, i);
       const o = i * 3;
@@ -588,6 +806,22 @@ export class TowerSim {
       this.home[o] = pt.x; this.home[o + 1] = pt.y; this.home[o + 2] = pt.z;
       this.half[o] = pt.hx; this.half[o + 1] = pt.hy; this.half[o + 2] = pt.hz;
       this.quat[i * 4 + 3] = 1;
+      if (pt.wedge && pt.rotY) { // начальная ориентация клина — как у тела в Rapier
+        this.quat[i * 4 + 1] = Math.sin(pt.rotY / 2);
+        this.quat[i * 4 + 3] = Math.cos(pt.rotY / 2);
+      }
+      if (pt.wedge) this.wedgeFlag[i] = 1;
+      const code = MAT_CODE[pt.mat] || MAT_CODE[bmatId] || MAT_CODE.stone;
+      this.matCode[i] = code;
+      _pieceR[i] = Math.hypot(pt.hx, pt.hy, pt.hz);
+      // Хрупкие куски: стекло — всегда; тонкое дерево (балки/доски, не кубики);
+      // камень — только куски со своим материалом (комбо-строения).
+      // Кубические башни матрицы этим не затрагиваются, лёд не хрупкий никогда.
+      const thinWood = code === MAT_CODE.wood && pt.hy <= 0.5 && (pt.hx >= 1 || pt.hz >= 1);
+      if (code === MAT_CODE.glass || thinWood || (code === MAT_CODE.stone && pt.mat)) {
+        this.fragileIdx.push(i);
+        this._isFrag[i] = 1;
+      }
     });
 
     this.count = count;
@@ -634,7 +868,7 @@ export class TowerSim {
     const h = e.addSphere(sx, sy, sz, r, density * vol);
     e.launch(h, dx * speed, dy * speed, dz * speed);
     const core = {
-      h, r, v0: speed, boom: false, slow: 0,
+      h, r, v0: speed, boom: false, slow: 0, density,
       x: sx, y: sy, z: sz, qx: 0, qy: 0, qz: 0, qw: 1, mesh: null,
     };
     let removed = null;
@@ -665,6 +899,46 @@ export class TowerSim {
     }
     const cap = Math.min(MICRO_MAX, this._microCap);
     if (micros > cap) micros = cap;
+    // Хрупкие куски от ядра — ДО физики, по предсказанному отрезку полёта за
+    // шаг: после микрошагов кусок уже отброшен ударом, и проверка по позициям
+    // его не находит (лаборатория v2.5.0: стекло не билось вовсе). Сломанный
+    // кусок удаляется до шага — ядро проходит сквозь пыль.
+    if (this.fragileIdx.length && this.cores.length) {
+      for (const c of this.cores) {
+        if (e.isSleeping(c.h)) continue;
+        const v = e.getVelInto(c.h, _V);
+        const csp = Math.hypot(v.x, v.y, v.z);
+        if (csp < 6) continue;
+        const densK = Math.sqrt((c.density || 7800) / 7800); // чугун = 1
+        const dx = v.x * STEP, dy = v.y * STEP, dz = v.z * STEP; // отрезок за шаг
+        const seg2 = dx * dx + dy * dy + dz * dz;
+        for (const bi of this.fragileIdx) {
+          if (this.broken[bi]) continue;
+          const mc = this.matCode[bi];
+          if (mc === MAT_CODE.glass) { if (csp <= 6) continue; }
+          else if (mc === MAT_CODE.wood) { if (csp * densK <= 20) continue; }
+          else if (mc === MAT_CODE.stone) { if (!((c.density || 0) >= 15000 && csp > 50)) continue; }
+          else continue;
+          const o = bi * 3;
+          const rr = c.r + this._pieceR[bi] * 0.75;
+          const px = this.pos[o] - c.x, py = this.pos[o + 1] - c.y, pz = this.pos[o + 2] - c.z;
+          const far = rr + Math.sqrt(seg2);
+          if (px * px + py * py + pz * pz > far * far) continue; // быстрый отсев
+          let t = (px * dx + py * dy + pz * dz) / seg2; // проекция на отрезок
+          t = t < 0 ? 0 : t > 1 ? 1 : t;
+          const ex = px - dx * t, ey = py - dy * t, ez = pz - dz * t;
+          if (ex * ex + ey * ey + ez * ez >= rr * rr) continue;
+          this.broken[bi] = 1;
+          this.brokenList.push(bi);
+          this.destroyed++;
+          e.remove(this.blocks[bi].h);
+          this.handleIdx.delete(this.blocks[bi].h.handle);
+          const nb = this.neighbors[bi];
+          for (let k = 0; k < nb.length; k++) this._wakeQueue.push(nb[k]);
+        }
+      }
+    }
+    // посадка хрупких кусков после быстрого падения — после шага (скорости из обхода)
     const t0 = performance.now();
     if (micros === 1) e.stepOnce();
     else {
@@ -750,6 +1024,10 @@ export class TowerSim {
         pos[o] = p.x; pos[o + 1] = p.y; pos[o + 2] = p.z;
         const qo = bi * 4;
         quat[qo] = q.x; quat[qo + 1] = q.y; quat[qo + 2] = q.z; quat[qo + 3] = q.w;
+        if (this._isFrag[bi]) {
+          const fv = e.getVelInto(body, _V);
+          this._fragSp[bi] = Math.hypot(fv.x, fv.y, fv.z);
+        }
         if (move2 > 1e-10 && this.dirtyStamp[bi] !== this._epoch) {
           this.dirtyStamp[bi] = this._epoch;
           this.dirtyList.push(bi);
@@ -822,10 +1100,38 @@ export class TowerSim {
       }
     });
 
+    // Хрупкие куски (v2.5.0): стекло бьётся от любого удара и от падения >7 м/с,
+    // тонкое дерево — от сильного ядра и падения >16 м/с, комбо-камень — в пыль
+    // только от вольфрама быстрее 50 м/с. Сломанный кусок удаляется из мира
+    // (в main — пыль и исчезновение), его соседи будятся в wakeQueue ниже.
+    if (this.fragileIdx.length) {
+      const breakPiece = (bi) => {
+        if (this.broken[bi]) return;
+        this.broken[bi] = 1;
+        this.brokenList.push(bi);
+        this.destroyed++;
+        e.remove(this.blocks[bi].h);
+        this.handleIdx.delete(this.blocks[bi].h.handle);
+        const nb = this.neighbors[bi];
+        for (let k = 0; k < nb.length; k++) wakeQueue.push(nb[k]);
+        this._fragPrev[bi] = 0;
+        this._fragSp[bi] = 0;
+      };
+      // посадка после быстрого падения
+      for (const bi of this.fragileIdx) {
+        if (this.broken[bi]) continue;
+        const prev = this._fragPrev[bi], now = this._fragSp[bi];
+        this._fragPrev[bi] = now;
+        const thr = this.matCode[bi] === MAT_CODE.glass ? 7 : 16;
+        if (prev > thr && now < prev * 0.35 && now < 6) breakPiece(bi);
+      }
+      // попадание ядром обрабатывается ДО физики по отрезку полёта (см. выше)
+    }
+
     // пробуждения — после обхода: тела во время обхода не трогаем
     for (let k = 0; k < wakeQueue.length; k++) {
       const b = this.blocks[wakeQueue[k]];
-      if (b) e.wakeBody(b.h);
+      if (b && !this.broken[wakeQueue[k]]) e.wakeBody(b.h); // сломанные уже удалены из мира
     }
     // глобальный сон наборами по ярусам (ядра из sleepQueue — отдельно, как прежде)
     this._slowFrac = active > 0 ? tier1Queue.length / active : 0;
@@ -859,7 +1165,7 @@ export class TowerSim {
       const o = i * 3;
       const y = pos[o + 1];
       const b = this.blocks[i];
-      if (!b) continue;
+      if (!b || this.broken[i]) continue; // сломанные куски уже удалены из мира
       const qo2 = i * 4;
       const wy = worldHalfY(quat[qo2], quat[qo2 + 1], quat[qo2 + 2], quat[qo2 + 3], this.half[o], this.half[o + 1], this.half[o + 2]);
       if (y < -2.5 || Math.abs(pos[o]) > 850 || Math.abs(pos[o + 2]) > 850) {
@@ -894,6 +1200,35 @@ export class TowerSim {
     }
     if (this._acc > STEP) this._acc = STEP; // дроп отставания: дальше только в темпе кадра
     return steps;
+  }
+
+  // Взрыв бочек (v2.5.0): радиальный импульс всем телам в радиусе.
+  // power — прирост скорости в центре (м/с), дальше спад по квадрату расстояния.
+  // Возвращает число задетых блоков (для звука/статистики).
+  explodeAt(x, y, z, radius, power) {
+    const e = this.engine;
+    let hit = 0;
+    const impulse = (h, px, py, pz) => {
+      const dx = px - x, dy = py - y, dz = pz - z;
+      const d = Math.hypot(dx, dy, dz);
+      if (d >= radius || d < 1e-4) return false;
+      const fall = 1 - d / radius;
+      let ux = dx / d, uy = dy / d + 0.35, uz = dz / d; // чуть вверх — красивый разлёт
+      const ul = Math.hypot(ux, uy, uz); ux /= ul; uy /= ul; uz /= ul;
+      const mag = power * fall * fall * e.bodyMass(h);
+      e.applyImpulse(h, ux * mag, uy * mag, uz * mag);
+      return true;
+    };
+    for (let i = 0; i < this.count; i++) {
+      if (this.broken[i]) continue;
+      const o = i * 3;
+      if (impulse(this.blocks[i].h, this.pos[o], this.pos[o + 1], this.pos[o + 2])) hit++;
+    }
+    for (const c of this.cores) impulse(c.h, c.x, c.y, c.z);
+    // импульс будит тела в Rapier, но счётчик awakeBlocks пересчитает только
+    // следующий шаг — без этой строки main мог бы пропустить кадры физики
+    if (hit > 0) this.awakeBlocks = Math.max(this.awakeBlocks, 1);
+    return hit;
   }
 
   // случайный активный блок для звука стуков: скорость или 0, если спит/нет блоков

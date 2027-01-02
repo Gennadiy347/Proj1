@@ -13,7 +13,7 @@
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" href="./icons/icon-192.png" sizes="192x192">
 <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
-<link rel="stylesheet" href="./css/style.css?v=2.4.1">
+<link rel="stylesheet" href="./css/style.css?v=2.5.0">
 </head>
 <body>
 <canvas id="scene"></canvas>
@@ -53,6 +53,8 @@
     <button class="shp" data-shape="wall">Стена</button>
     <button class="shp" data-shape="castle">Замок</button>
     <button class="shp" data-shape="jenga">Дженга</button>
+    <button class="shp" data-shape="hut">🏠 Дома</button>
+    <button class="shp" data-shape="twin">Два замка</button>
   </div>
 
   <div class="row-label">Вариант строения</div>
@@ -63,6 +65,7 @@
     <button class="shp" data-bmat="wood">Дерево</button>
     <button class="shp" data-bmat="stone">Камень</button>
     <button class="shp" data-bmat="ice">Лёд</button>
+    <button class="shp" data-bmat="glass">Стекло</button>
   </div>
 
   <div class="row-label">Материал ядра</div>
@@ -82,10 +85,11 @@
 
   <div class="opts">
     <button id="optSound" class="opt">🔊 Звук</button>
+    <button id="optBarrels" class="opt">🛢 Бочки</button>
   </div>
 
   <button id="btnBuild" class="build">🧱&nbsp; Построить башню</button>
-  <p class="note">Куда смотрит перекрестие — туда и летит ядро (перекрестие можно тащить пальцем). Вращай камеру одним пальцем, приближай двумя. Каменные башни лучше пробивает вольфрамовое ядро.</p>
+  <p class="note">Куда смотрит перекрестие — туда и летит ядро (перекрестие можно тащить пальцем). Вращай камеру одним пальцем, приближай двумя. Каменные башни лучше пробивает вольфрамовое ядро. Стекло и тонкое дерево хрупкие: от сильного удара рассыпаются в пыль. Режим «Бочки»: тапай по земле и подрывай кнопкой ВЗРЫВ.</p>
 </div>
 
 <button id="btnFire" class="fire" disabled><span class="fire-emoji">🔥</span><span class="fire-text">ОГОНЬ</span></button>
@@ -104,7 +108,7 @@
   }
 }
 </script>
-<script type="module" src="./js/main.js?v=2.4.1"></script>
+<script type="module" src="./js/main.js?v=2.5.0"></script>
 <script>
 window.__towerBooted = false;
 if ('serviceWorker' in navigator) {

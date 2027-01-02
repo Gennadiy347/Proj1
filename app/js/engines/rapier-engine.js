@@ -78,6 +78,51 @@ export default async function createRapierEngine() {
       return rb;
     },
 
+    // треугольная призма (клин/крыша, v2.5.0): вершины — прямоугольное основание
+    // (±hx, −hy, ±hz) и ребро ((±hx, +hy, 0)); rotY вращает вокруг вертикали
+    addWedge(x, y, z, hx, hy, hz, density, friction = 0.55, rotY = 0) {
+      const desc = R.RigidBodyDesc.dynamic()
+        .setTranslation(x, y, z)
+        .setLinearDamping(0.01)
+        .setAngularDamping(0.5);
+      if (rotY) desc.setRotation({ x: 0, y: Math.sin(rotY / 2), z: 0, w: Math.cos(rotY / 2) });
+      const rb = world.createRigidBody(desc);
+      const pts = new Float32Array([
+        -hx, -hy, -hz, hx, -hy, -hz, hx, -hy, hz, -hx, -hy, hz,
+        -hx, hy, 0, hx, hy, 0,
+      ]);
+      world.createCollider(
+        R.ColliderDesc.convexHull(pts)
+          .setDensity(density)
+          .setFriction(friction)
+          .setRestitution(0.05),
+        rb
+      );
+      return rb;
+    },
+
+    // бочка с порохом (режим бочек, v2.5.0): цилиндр, живёт только в main.js
+    addBarrel(x, y, z) {
+      const rb = world.createRigidBody(
+        R.RigidBodyDesc.dynamic()
+          .setTranslation(x, y, z)
+          .setLinearDamping(0.05)
+          .setAngularDamping(0.6)
+      );
+      world.createCollider(
+        R.ColliderDesc.cylinder(0.3, 0.45)
+          .setDensity(350)
+          .setFriction(0.6)
+          .setRestitution(0.1),
+        rb
+      );
+      return rb;
+    },
+
+    // импульс телу (взрывы бочек); wake=true будит спящие тела
+    applyImpulse(h, ix, iy, iz) { if (h) h.applyImpulse({ x: ix, y: iy, z: iz }, true); },
+    bodyMass(h) { return h ? h.mass() : 1; },
+
     addSphere(x, y, z, r, mass) {
       const rb = world.createRigidBody(
         R.RigidBodyDesc.dynamic()
