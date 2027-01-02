@@ -133,6 +133,13 @@ html, body {
 }
 
 #panel.hidden { display: none; }
+/* точечные hidden (общего .hidden нет — у toast своя семантика прозрачности) */
+#bmats.hidden, #bmatLabel.hidden, #shapes.hidden, #shpLabel.hidden,
+#variants.hidden, #varLabel.hidden, #btnBuild.hidden, #siegeBox.hidden { display: none; }
+/* кампания «Осада»: сетка уровней */
+.siege-grid { grid-template-columns: repeat(3, 1fr); }
+.siege-grid .shp.locked { opacity: 0.45; }
+.siege-grid .shp .stars { color: #ffc93c; letter-spacing: 1px; }
 
 .panel-head {
   display: flex;
