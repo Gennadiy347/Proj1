@@ -120,8 +120,13 @@ export default async function createRapierEngine() {
     },
 
     // импульс телу (взрывы бочек); wake=true будит спящие тела
-    applyImpulse(h, ix, iy, iz) { if (h) h.applyImpulse({ x: ix, y: iy, z: iz }, true); },
-    bodyMass(h) { return h ? h.mass() : 1; },
+    // Живо ли тело: у освобождённого wasm-обёрткой __wbg_ptr === 0. Касание
+    // такого тела (sleep/wake/velocity/impulse) — паника Rapier. Все ручки тел
+    // в sim/main обязаны проходить через гарды здесь (страховка к проверкам
+    // broken в вызывающих; v2.5.1: паника на iPhone при хрупких разрушениях).
+    _alive(h) { return !!h && h.__wbg_ptr !== 0; },
+    applyImpulse(h, ix, iy, iz) { if (this._alive(h)) h.applyImpulse({ x: ix, y: iy, z: iz }, true); },
+    bodyMass(h) { return this._alive(h) ? h.mass() : 1; },
 
     addSphere(x, y, z, r, mass) {
       const rb = world.createRigidBody(
@@ -147,11 +152,11 @@ export default async function createRapierEngine() {
       h.setLinvel({ x: vx, y: vy, z: vz }, true);
     },
 
-    remove(h) { if (world) world.removeRigidBody(h); },
+    remove(h) { if (world && this._alive(h)) world.removeRigidBody(h); },
 
     // мгновенный перенос тела без смены скорости: страховка main.js от ядра,
     // вжатого падающими блоками под плиту земли (см. syncCores)
-    teleport(h, x, y, z) { if (world) h.setTranslation({ x, y, z }, true); },
+    teleport(h, x, y, z) { if (world && this._alive(h)) h.setTranslation({ x, y, z }, true); },
 
     step(dt, fixed, maxSub) {
       if (!world) return 0;
@@ -180,17 +185,17 @@ export default async function createRapierEngine() {
       world.step();
     },
 
-    isSleeping(h) { return h.isSleeping(); },
+    isSleeping(h) { return !this._alive(h) || h.isSleeping(); },
 
     getVel(h) { return h.linvel(); },
 
     // скорости в переиспользуемый объект out — без аллокаций в горячем цикле сна
-    getVelInto(h, out) { return h.linvel(out); },
-    getAngVelInto(h, out) { return h.angvel(out); },
+    getVelInto(h, out) { return this._alive(h) ? h.linvel(out) : out; },
+    getAngVelInto(h, out) { return this._alive(h) ? h.angvel(out) : out; },
 
-    sleepBody(h) { h.sleep(); },
+    sleepBody(h) { if (this._alive(h)) h.sleep(); },
 
-    wakeBody(h) { h.wakeUp(); },
+    wakeBody(h) { if (this._alive(h)) h.wakeUp(); },
 
     // обход ТОЛЬКО активных (не спящих) тел: O(движущиеся), а не O(все)
     // cb(handle, p, q, body) — p/q ОДНИ объекты на весь обход: читать значения

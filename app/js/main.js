@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from '../lib/OrbitControls.js';
-import { TowerSim, BLOCK_MATS, CORE_MATS, PRESETS, presetPieceCount } from './sim.js?v=2.5.0';
-import { Sfx } from './sfx.js?v=2.5.0';
+import { TowerSim, BLOCK_MATS, CORE_MATS, PRESETS, presetPieceCount } from './sim.js?v=2.5.1';
+import { Sfx } from './sfx.js?v=2.5.1';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -12,7 +12,7 @@ function on(id, ev, fn) {
   if (el) el.addEventListener(ev, fn);
   else console.warn('[tower] нет элемента #' + id + ' — пропускаю обработчик');
 }
-const APP_VERSION = 'v2.5.0';
+const APP_VERSION = 'v2.5.1';
 
 /* ================= параметры ================= */
 // Количество блоков больше не задаётся ползунком: у каждого типа строения
@@ -151,7 +151,7 @@ let blockMesh = null;
 let wedgeMesh = null;          // треугольные призмы — отдельный InstancedMesh
 let pieceToWedge = null;       // индекс куска -> слот в wedgeMesh (или -1)
 let built = false;
-let barrelMode = false;        // режим бочек с порохом (v2.5.0)
+let barrelMode = false;        // режим бочек с порохом (v2.5.1)
 const barrels = [];            // { h, mesh } — тела живут в Rapier-мире sim
 const BARREL_MAX = 24;
 let towerH = 10, towerExtent = 8;
@@ -165,7 +165,7 @@ const AIM_GRAB_R = 60;        // радиус захвата, px
 
 const blockGeo = new THREE.BoxGeometry(0.97, 0.97, 0.97);
 
-// Клин-призма (v2.5.0): основание — прямоугольник ±0.485, конёк вдоль X на
+// Клин-призма (v2.5.1): основание — прямоугольник ±0.485, конёк вдоль X на
 // высоте +0.485 при z=0. Совпадает с коллайдером sim.addWedge (масштаб инстанса
 // half*2/0.97 ставит вершину конька ровно на +hy). Грани вручную, без индекса.
 const wedgeGeo = (() => {
@@ -521,7 +521,7 @@ function syncCoresMeshes() {
 }
 
 
-/* ================= бочки с порохом (v2.5.0) ================= */
+/* ================= бочки с порохом (v2.5.1) ================= */
 // Отдельный режим: тапом по земле ставим бочки (тела Rapier в мире sim),
 // кнопка «ВЗРЫВ» подрывает их с цепной реакцией. Импульсы взрыва будят мир
 // через sim.explodeAt; летящие бочки толкают соседние своим импульсом здесь.
@@ -564,7 +564,9 @@ function placeBarrel(x, z) {
 }
 
 function syncBarrels() {
-  for (const b of barrels) {
+  for (let i = barrels.length - 1; i >= 0; i--) {
+    const b = barrels[i];
+    if (engine._alive && !engine._alive(b.h)) { scene.remove(b.mesh); barrels.splice(i, 1); continue; }
     const t = b.h.translation();
     const q = b.h.rotation();
     b.mesh.position.set(t.x, t.y, t.z);
@@ -629,7 +631,7 @@ function barrelTaps() {
 }
 const _groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 
-/* ================= пыль и вспышки (v2.5.0) ================= */
+/* ================= пыль и вспышки (v2.5.1) ================= */
 const DUST_MAX = 900;
 const dustPos = new Float32Array(DUST_MAX * 3);
 const dustCol = new Float32Array(DUST_MAX * 3);
@@ -739,7 +741,7 @@ async function initEngine() {
   switching = true;
   setLoading(true, 'Загрузка Rapier…');
   try {
-    // в SW прекэш лежит как ?v=2.5.0 (без буквы v) — следим, чтобы URL совпадал,
+    // в SW прекэш лежит как ?v=2.5.1 (без буквы v) — следим, чтобы URL совпадал,
     // иначе адаптер не найдётся в кэше при офлайн-запуске после обновления
     const mod = await import('./engines/rapier-engine.js?v=' + APP_VERSION.replace(/^v/, ''));
     engine = await mod.default();
@@ -908,6 +910,12 @@ function syncUI() {
       // варианты (v2.4.1): dataset.variant есть только у их кнопок — без этого
       // условия общий цикл снимал active сразу после renderVariants()
       (b.dataset.variant !== undefined && +b.dataset.variant === params.variant)));
+  // у полностью комбинированных пресетов (sim: combo) выбор материала не нужен —
+  // состав уже смешан; у однородных (кубики, обычная дженга, дома) — оставляем
+  const preset = (PRESETS[params.shape] || [])[params.variant];
+  const comboPreset = !!(preset && preset.combo);
+  $('bmats').classList.toggle('hidden', comboPreset);
+  $('bmatLabel').classList.toggle('hidden', comboPreset);
   const os = $('optSound');
   if (os) os.classList.toggle('active', params.sound);
   const ob = $('optBarrels');
