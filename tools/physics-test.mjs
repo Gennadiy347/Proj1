@@ -4,7 +4,7 @@
 // проверка, что сон не морозит блоки в воздухе) → выстрел чугун 4 т / 65 м/с →
 // мир снова спит. Отдельно — тест планировщика advance() под «медленное устройство».
 // Запуск: node tools/physics-test.mjs [фильтр-подстроки через пробел, напр. 'ice|800']
-import { TowerSim, CORE_MATS, STEP } from '../app/js/sim.js';
+import { TowerSim, CORE_MATS, STEP, PRESETS } from '../app/js/sim.js';
 import createRapierEngine from '../app/js/engines/rapier-engine.js';
 
 const engine = await createRapierEngine();
@@ -199,6 +199,44 @@ const sel = cases.filter((c) =>
     if (sc.needDestroyed && sim.destroyed === 0) problems.push('ядро ничего не разрушило');
     if (problems.length) fail++;
     console.log(`${problems.length ? 'FAIL' : 'OK  '} shapes ${sc.shape}|${sc.mat}|${sc.n}: кусков=${sim.count} слоёв=${info.layers} постройка=${settleSteps}ш. wakeFell=${wakeFell} выстрел=${steps}ш. разрушено=${sim.destroyed} (${((Date.now() - t0) / 1000).toFixed(1)}с)${problems.length ? ' :: ' + problems.join('; ') : ''}`);
+  }
+}
+
+// --- пресеты v2.4.0: каждый вариант каждого типа строения должен ДЕРЖАТЬСЯ
+// в покое на льду (самое скользкое): оседание без упавших, сон, wake-all чист.
+// Запуск по частям: node tools/physics-test.mjs 'preset|ring' и т.д.
+{
+  const underPieces = () => {
+    let u = 0;
+    for (let i = 0; i < sim.count; i++) {
+      const o = i * 3, qo = i * 4;
+      const qx = sim.quat[qo], qy = sim.quat[qo + 1], qz = sim.quat[qo + 2], qw = sim.quat[qo + 3];
+      const wy = Math.abs(2 * (qx * qy + qw * qz)) * sim.half[o]
+        + Math.abs(1 - 2 * (qx * qx + qz * qz)) * sim.half[o + 1]
+        + Math.abs(2 * (qy * qz - qw * qx)) * sim.half[o + 2];
+      if (sim.pos[o + 1] - wy < -0.1) u++;
+    }
+    return u;
+  };
+  for (const shape of Object.keys(PRESETS)) {
+    for (let idx = 0; idx < PRESETS[shape].length; idx++) {
+      const tag = `preset|${shape}|${idx}|ice`;
+      if (filt.length && !filt.some((f) => tag.includes(f))) continue;
+      const t0 = Date.now();
+      const info = sim.buildPreset(shape, idx, 'ice');
+      const settleSteps = settle(1500);
+      const afterBuild = blockStats();
+      const sleptBuild = sim.isIdle();
+      const wakeFell = wakeAllTest();
+      const problems = [];
+      if (afterBuild.fallen > 0) problems.push(`упало при постройке: ${afterBuild.fallen}`);
+      if (!sleptBuild) problems.push(`не уснул после постройки за 1500 шагов (awake=${sim.awakeBlocks})`);
+      if (wakeFell > 0) problems.push(`wake-all: упало ${wakeFell}`);
+      const under = underPieces();
+      if (under > 0) problems.push(`кусков под полом: ${under}`);
+      if (problems.length) fail++;
+      console.log(`${problems.length ? 'FAIL' : 'OK  '} ${tag} (${PRESETS[shape][idx].name}): эл=${sim.count} h=${info.h.toFixed(0)} оселось=${settleSteps}ш. wakeFell=${wakeFell} (${((Date.now() - t0) / 1000).toFixed(1)}с)${problems.length ? ' :: ' + problems.join('; ') : ''}`);
+    }
   }
 }
 

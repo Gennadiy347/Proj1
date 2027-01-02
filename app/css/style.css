@@ -204,6 +204,8 @@ input[type="range"]::-moz-range-thumb {
   margin: 8px 0 4px;
 }
 .shapes.c3 { grid-template-columns: repeat(3, 1fr); }
+.shapes.variants { grid-template-columns: repeat(5, 1fr); }
+.shapes.variants .shp { font-size: 12px; padding-left: 2px; padding-right: 2px; }
 .shp {
   border: 1px solid rgba(255,255,255,0.14);
   background: rgba(255,255,255,0.05);

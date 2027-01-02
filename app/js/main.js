@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from '../lib/OrbitControls.js';
-import { TowerSim, BLOCK_MATS, CORE_MATS } from './sim.js?v=2.3.0';
-import { Sfx } from './sfx.js?v=2.3.0';
+import { TowerSim, BLOCK_MATS, CORE_MATS, PRESETS, presetPieceCount } from './sim.js?v=2.4.0';
+import { Sfx } from './sfx.js?v=2.4.0';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -12,15 +12,14 @@ function on(id, ev, fn) {
   if (el) el.addEventListener(ev, fn);
   else console.warn('[tower] нет элемента #' + id + ' — пропускаю обработчик');
 }
-const APP_VERSION = 'v2.3.0';
+const APP_VERSION = 'v2.4.0';
 
 /* ================= параметры ================= */
-// 5000 доступны везде: гарантированный сон обеспечивает calm-сном (через 8 c
-// после постройки/выстрела всё медленное засыпает принудительно) + сторож солвера
-const BLOCKS_MAX = 5000;
+// Количество блоков больше не задаётся ползунком: у каждого типа строения
+// 5 готовых вариантов (пресетов) с разным размером — sim.PRESETS (v2.4.0).
 // чугун на каменных башнях почти не пробивает (4 т против блоков по 2.5 т) —
 // свежеустановленным даём вольфрамовое ядро: первый выстрел должен ломать башню
-const params = { blocks: 800, coreR: 0.5, speed: 40, shape: 'ring', bMat: 'stone', cMat: 'wolfram', proj: 'normal', sound: true };
+const params = { variant: 1, coreR: 0.5, speed: 40, shape: 'ring', bMat: 'stone', cMat: 'wolfram', proj: 'normal', sound: true };
 try { Object.assign(params, JSON.parse(localStorage.getItem('towerParams') || '{}')); } catch (e) { /* по умолчанию */ }
 
 const SHAPE_META = {
@@ -50,8 +49,7 @@ if (!BLOCK_MATS[params.bMat]) params.bMat = 'stone';
 if (!CORE_MATS[params.cMat]) params.cMat = 'wolfram';
 if (!['normal', 'shotgun', 'giant'].includes(params.proj)) params.proj = 'normal';
 params.sound = params.sound !== false;
-if (!Number.isFinite(params.blocks)) params.blocks = 800;
-params.blocks = clamp(Math.round(params.blocks / 100) * 100, 100, BLOCKS_MAX);
+if (!Number.isInteger(params.variant) || params.variant < 0 || params.variant > 4) params.variant = 1;
 if (!Number.isFinite(params.coreR) || params.coreR < 0.3 || params.coreR > 1.5) params.coreR = 0.5;
 if (!Number.isFinite(params.speed) || params.speed < 15 || params.speed > 150) params.speed = 40;
 
@@ -303,7 +301,7 @@ async function rebuild() {
   if (!engine || !sim) return;
   setLoading(true, 'Построение башни…');
   clearSceneObjects();
-  const info = sim.build(params.shape, params.blocks, params.bMat);
+  const info = sim.buildPreset(params.shape, params.variant, params.bMat);
   towerH = info.h;
   towerExtent = info.extent;
 
@@ -329,7 +327,7 @@ async function rebuild() {
   await preSettle();
   syncAllFromSim(); // финальная картинка — точно по уснувшим телам
 
-  toast(`«${SHAPE_META[params.shape]}» из ${BLOCK_MATS[params.bMat].label.toLowerCase()}: ${info.pts.length} бл · ${info.layers} сл`, 2000);
+  toast(`«${info.presetName || SHAPE_META[params.shape]}» из ${BLOCK_MATS[params.bMat].label.toLowerCase()}: ${info.pts.length} эл. · ${info.layers} сл`, 2000);
   if (info.pts.length > 2500) {
     toast(`${info.pts.length} блоков: башня уже осела и спит`, 3500);
   }
@@ -473,7 +471,7 @@ async function initEngine() {
   switching = true;
   setLoading(true, 'Загрузка Rapier…');
   try {
-    // в SW прекэш лежит как ?v=2.3.0 (без буквы v) — следим, чтобы URL совпадал,
+    // в SW прекэш лежит как ?v=2.4.0 (без буквы v) — следим, чтобы URL совпадал,
     // иначе адаптер не найдётся в кэше при офлайн-запуске после обновления
     const mod = await import('./engines/rapier-engine.js?v=' + APP_VERSION.replace(/^v/, ''));
     engine = await mod.default();
@@ -597,12 +595,36 @@ window.addEventListener('orientationchange', () => setTimeout(resize, 250));
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
 /* ================= UI ================= */
+// кнопки вариантов выбранного типа строения (5 пресетов из sim.PRESETS);
+// число элементов считаем один раз на тип — генераторы без физики, дёшево
+const presetCountCache = {};
+function renderVariants() {
+  const box = $('variants');
+  if (!box) return;
+  const list = PRESETS[params.shape] || PRESETS.ring;
+  if (box.childElementCount !== list.length || box.dataset.shape !== params.shape) {
+    box.dataset.shape = params.shape;
+    box.textContent = '';
+    list.forEach((p, i) => {
+      const key = params.shape + ':' + i;
+      if (!(key in presetCountCache)) {
+        try { presetCountCache[key] = presetPieceCount(params.shape, i); } catch (e) { presetCountCache[key] = p.n; }
+      }
+      const b = document.createElement('button');
+      b.className = 'shp';
+      b.dataset.variant = String(i);
+      b.textContent = p.name;
+      b.title = p.name + ' — ' + presetCountCache[key] + ' элементов';
+      box.appendChild(b);
+    });
+  }
+  box.querySelectorAll('.shp').forEach((b) => b.classList.toggle('active', +b.dataset.variant === params.variant));
+}
+
 function syncUI() {
   const set = (id, val) => { const el = $(id); if (el) el.value = val; };
   const put = (id, text) => { const el = $(id); if (el) el.textContent = text; };
-  const rb = $('rBlocks');
-  if (rb) rb.max = String(BLOCKS_MAX); // потолок зависит от устройства
-  set('rBlocks', params.blocks); put('vBlocks', params.blocks + ' бл.');
+  renderVariants();
   set('rCore', params.coreR);    put('vCore', params.coreR.toFixed(1) + ' м');
   set('rSpeed', params.speed);   put('vSpeed', params.speed + ' м/с');
   document.querySelectorAll('.shp').forEach((b) =>
@@ -615,7 +637,6 @@ function syncUI() {
   if (os) os.classList.toggle('active', params.sound);
 }
 
-on('rBlocks', 'input', (e) => { params.blocks = +e.target.value; $('vBlocks').textContent = params.blocks + ' бл.'; saveParams(); });
 on('rCore', 'input', (e) => { params.coreR = +e.target.value; $('vCore').textContent = params.coreR.toFixed(1) + ' м'; saveParams(); });
 on('rSpeed', 'input', (e) => { params.speed = +e.target.value; $('vSpeed').textContent = params.speed + ' м/с'; saveParams(); });
 
@@ -623,6 +644,14 @@ on('shapes', 'click', (e) => {
   const btn = e.target.closest('.shp');
   if (!btn || btn.dataset.shape === params.shape) return;
   params.shape = btn.dataset.shape;
+  saveParams();
+  syncUI();
+});
+
+on('variants', 'click', (e) => {
+  const btn = e.target.closest('.shp');
+  if (!btn || +btn.dataset.variant === params.variant) return;
+  params.variant = +btn.dataset.variant;
   saveParams();
   syncUI();
 });
