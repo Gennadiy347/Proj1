@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from '../lib/OrbitControls.js';
-import { TowerSim, BLOCK_MATS, CORE_MATS, PRESETS, presetPieceCount } from './sim.js?v=2.4.0';
-import { Sfx } from './sfx.js?v=2.4.0';
+import { TowerSim, BLOCK_MATS, CORE_MATS, PRESETS, presetPieceCount } from './sim.js?v=2.4.1';
+import { Sfx } from './sfx.js?v=2.4.1';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -12,11 +12,11 @@ function on(id, ev, fn) {
   if (el) el.addEventListener(ev, fn);
   else console.warn('[tower] нет элемента #' + id + ' — пропускаю обработчик');
 }
-const APP_VERSION = 'v2.4.0';
+const APP_VERSION = 'v2.4.1';
 
 /* ================= параметры ================= */
 // Количество блоков больше не задаётся ползунком: у каждого типа строения
-// 5 готовых вариантов (пресетов) с разным размером — sim.PRESETS (v2.4.0).
+// 5 готовых вариантов (пресетов) с разным размером — sim.PRESETS (v2.4.1).
 // чугун на каменных башнях почти не пробивает (4 т против блоков по 2.5 т) —
 // свежеустановленным даём вольфрамовое ядро: первый выстрел должен ломать башню
 const params = { variant: 1, coreR: 0.5, speed: 40, shape: 'ring', bMat: 'stone', cMat: 'wolfram', proj: 'normal', sound: true };
@@ -471,7 +471,7 @@ async function initEngine() {
   switching = true;
   setLoading(true, 'Загрузка Rapier…');
   try {
-    // в SW прекэш лежит как ?v=2.4.0 (без буквы v) — следим, чтобы URL совпадал,
+    // в SW прекэш лежит как ?v=2.4.1 (без буквы v) — следим, чтобы URL совпадал,
     // иначе адаптер не найдётся в кэше при офлайн-запуске после обновления
     const mod = await import('./engines/rapier-engine.js?v=' + APP_VERSION.replace(/^v/, ''));
     engine = await mod.default();
@@ -632,7 +632,10 @@ function syncUI() {
       b.dataset.shape === params.shape ||
       b.dataset.bmat === params.bMat ||
       b.dataset.cmat === params.cMat ||
-      b.dataset.p === params.proj));
+      b.dataset.p === params.proj ||
+      // варианты (v2.4.1): dataset.variant есть только у их кнопок — без этого
+      // условия общий цикл снимал active сразу после renderVariants()
+      (b.dataset.variant !== undefined && +b.dataset.variant === params.variant)));
   const os = $('optSound');
   if (os) os.classList.toggle('active', params.sound);
 }
