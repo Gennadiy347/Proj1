@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from '../lib/OrbitControls.js';
-import { TowerSim, BLOCK_MATS, CORE_MATS, PRESETS, presetPieceCount } from './sim.js?v=2.6.0';
-import { Sfx } from './sfx.js?v=2.6.0';
+import { TowerSim, BLOCK_MATS, CORE_MATS, PRESETS, presetPieceCount, presetComposition } from './sim.js?v=2.7.0';
+import { Sfx } from './sfx.js?v=2.7.0';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -12,7 +12,7 @@ function on(id, ev, fn) {
   if (el) el.addEventListener(ev, fn);
   else console.warn('[tower] нет элемента #' + id + ' — пропускаю обработчик');
 }
-const APP_VERSION = 'v2.6.0';
+const APP_VERSION = 'v2.7.0';
 
 /* ================= параметры ================= */
 // Количество блоков больше не задаётся ползунком: у каждого типа строения
@@ -30,6 +30,7 @@ const SHAPE_META = {
   castle:  'Замок',
   jenga:   'Дженга',
   hut:     'Дома',
+  temple:  'Храм',
   twin:    'Два замка',
 };
 // Физика материалов (плотность/трение) живёт в sim.js (BLOCK_MATS/CORE_MATS) —
@@ -151,7 +152,7 @@ let blockMesh = null;
 let wedgeMesh = null;          // треугольные призмы — отдельный InstancedMesh
 let pieceToWedge = null;       // индекс куска -> слот в wedgeMesh (или -1)
 let built = false;
-let barrelMode = false;        // режим бочек с порохом (v2.6.0)
+let barrelMode = false;        // режим бочек с порохом (v2.7.0)
 const barrels = [];            // { h, mesh } — тела живут в Rapier-мире sim
 const BARREL_MAX = 24;
 let towerH = 10, towerExtent = 8;
@@ -165,7 +166,7 @@ const AIM_GRAB_R = 60;        // радиус захвата, px
 
 const blockGeo = new THREE.BoxGeometry(0.97, 0.97, 0.97);
 
-// Клин-призма (v2.6.0): основание — прямоугольник ±0.485, конёк вдоль X на
+// Клин-призма (v2.7.0): основание — прямоугольник ±0.485, конёк вдоль X на
 // высоте +0.485 при z=0. Совпадает с коллайдером sim.addWedge (масштаб инстанса
 // half*2/0.97 ставит вершину конька ровно на +hy). Грани вручную, без индекса.
 const wedgeGeo = (() => {
@@ -325,7 +326,20 @@ async function preSettle() {
     }
     syncDirtyFromSim();
     renderer.shadowMap.needsUpdate = true;
-    renderer.render(scene, camera);
+    if (beacon) {
+    const showB = siegeMode && siegeLevelIdx >= 0 && !siegeDone &&
+      (SIEGE_LEVELS[siegeLevelIdx].kind === 'target' || SIEGE_LEVELS[siegeLevelIdx].kind === 'depot');
+    beacon.visible = !!showB;
+    if (showB) {
+      const ph = performance.now() * 0.004;
+      beacon.scale.setScalar(1 + 0.16 * Math.sin(ph));
+      beacon.position.y = beaconY + 0.25 * Math.sin(ph * 0.7);
+      beacon.rotation.z += 0.012;
+    }
+  }
+  updateTrajectory();
+
+  renderer.render(scene, camera);
     if (performance.now() - t0 > 5000) break;
     await nextFrame();
   }
@@ -527,7 +541,7 @@ function syncCoresMeshes() {
 }
 
 
-/* ================= бочки с порохом (v2.6.0) ================= */
+/* ================= бочки с порохом (v2.7.0) ================= */
 // Отдельный режим: тапом по земле ставим бочки (тела Rapier в мире sim),
 // кнопка «ВЗРЫВ» подрывает их с цепной реакцией. Импульсы взрыва будят мир
 // через sim.explodeAt; летящие бочки толкают соседние своим импульсом здесь.
@@ -644,25 +658,31 @@ function barrelTaps() {
 const _groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 
 
-/* ================= кампания «Осада» (v2.6.0) ================= */
+/* ================= кампания «Осада» (v2.7.0) ================= */
 // Уровни-штурмы на том же TowerSim: цель (разрушь % / урони донжон / пробей
 // стену / взорви склад), лимит выстрелов, ветер (боковое ускорение ядер),
 // звёзды за экономность, разблокировка следующего уровня. Прогресс —
 // localStorage towerSiege. Цели вычисляются по home-позициям кусков после
 // постройки; засчитываются counted (сдвиг >1.5 м) или broken куски.
 const SIEGE_LEVELS = [
-  { name: 'Первый выстрел', shape: 'castle', variant: 0, bMat: 'wood', kind: 'destroy', pct: 40, shots: 6, par: 3, wind: 0 },
-  { name: 'Стеклянный дом', shape: 'castle', variant: 0, bMat: 'glass', kind: 'destroy', pct: 50, shots: 5, par: 2, wind: 0 },
-  { name: 'Пороховой склад', shape: 'castle', variant: 1, bMat: 'wood', kind: 'depot', pct: 100, shots: 5, par: 2, wind: 0 },
-  { name: 'Двубашенный', shape: 'castle', variant: 2, bMat: 'stone', kind: 'destroy', pct: 35, shots: 7, par: 4, wind: 0 },
-  { name: 'Восточный ветер', shape: 'castle', variant: 3, bMat: 'wood', kind: 'destroy', pct: 40, shots: 7, par: 4, wind: 4 },
-  { name: 'Урони донжон', shape: 'castle', variant: 1, bMat: 'wood', kind: 'tower', pct: 45, shots: 6, par: 3, wind: 0 },
-  { name: 'Крепость', shape: 'castle', variant: 3, bMat: 'stone', kind: 'destroy', pct: 40, shots: 8, par: 5, wind: -3 },
-  { name: 'Двор', shape: 'hut', variant: 2, bMat: 'wood', kind: 'destroy', pct: 45, shots: 7, par: 4, wind: 0 },
-  { name: 'Цитадель', shape: 'castle', variant: 4, bMat: 'wood', kind: 'destroy', pct: 40, shots: 9, par: 5, wind: 0 },
-  { name: 'Донжон крепости', shape: 'castle', variant: 3, bMat: 'wood', kind: 'tower', pct: 45, shots: 7, par: 4, wind: 2 },
-  { name: 'Посёлок', shape: 'hut', variant: 4, bMat: 'ice', kind: 'destroy', pct: 45, shots: 9, par: 5, wind: -4 },
-  { name: 'Штурм', shape: 'twin', variant: 4, bMat: 'wood', kind: 'destroy', pct: 40, shots: 12, par: 7, wind: 3 },
+  { name: 'Первый выстрел', shape: 'castle', variant: 0, bMat: 'wood', kind: 'destroy', pct: 30, shots: 5, par: 2, wind: 0 },
+  { name: 'Стеклянный дом', shape: 'castle', variant: 0, bMat: 'glass', kind: 'destroy', pct: 55, shots: 4, par: 2, wind: 0 },
+  { name: 'Пороховой склад', shape: 'castle', variant: 1, bMat: 'wood', kind: 'depot', pct: 100, shots: 4, par: 1, wind: 0 },
+  { name: 'Топчи дженгу', shape: 'jenga', variant: 0, bMat: 'wood', kind: 'tower', pct: 45, shots: 5, par: 3, wind: 0 },
+  { name: 'Двубашенный', shape: 'castle', variant: 2, bMat: 'stone', kind: 'destroy', pct: 40, shots: 6, par: 3, wind: 0 },
+  { name: 'Восточный ветер', shape: 'castle', variant: 3, bMat: 'wood', kind: 'destroy', pct: 45, shots: 6, par: 3, wind: 5 },
+  { name: 'Урони донжон', shape: 'castle', variant: 1, bMat: 'wood', kind: 'tower', pct: 45, shots: 5, par: 2, wind: 0 },
+  { name: 'Храм', shape: 'temple', variant: 1, bMat: 'wood', kind: 'destroy', pct: 35, shots: 6, par: 3, wind: 0 },
+  { name: 'Вершина пирамиды', shape: 'pyramid', variant: 2, bMat: 'stone', kind: 'tower', pct: 50, shots: 6, par: 3, wind: 0 },
+  { name: 'Склад под охраной', shape: 'castle', variant: 1, bMat: 'wood', kind: 'depot', pct: 100, shots: 4, par: 2, wind: 0, protect: { max: 25 } },
+  { name: 'Крепость', shape: 'castle', variant: 3, bMat: 'stone', kind: 'destroy', pct: 45, shots: 7, par: 4, wind: -3 },
+  { name: 'Двор', shape: 'hut', variant: 2, bMat: 'wood', kind: 'destroy', pct: 50, shots: 6, par: 3, wind: 0 },
+  { name: 'Флаг цитадели', shape: 'castle', variant: 4, bMat: 'wood', kind: 'target', pct: 100, shots: 4, par: 2, wind: 0, forceCmat: 'iron' },
+  { name: 'Стеклянный храм', shape: 'temple', variant: 2, bMat: 'wood', kind: 'destroy', pct: 50, shots: 5, par: 3, wind: 0 },
+  { name: 'Цитадель', shape: 'castle', variant: 4, bMat: 'wood', kind: 'destroy', pct: 45, shots: 8, par: 4, wind: 0 },
+  { name: 'Посёлок', shape: 'hut', variant: 4, bMat: 'ice', kind: 'destroy', pct: 50, shots: 8, par: 4, wind: -4 },
+  { name: 'Донжон крепости', shape: 'castle', variant: 3, bMat: 'wood', kind: 'tower', pct: 50, shots: 6, par: 3, wind: 2 },
+  { name: 'Штурм', shape: 'twin', variant: 4, bMat: 'wood', kind: 'destroy', pct: 45, shots: 10, par: 6, wind: 3 },
 ];
 let siegeMode = false;
 let siegeLevelIdx = -1;
@@ -670,6 +690,7 @@ let selectedLevel = 0;
 let siegeShots = 0, siegeFired = 0, siegePct = 0;
 let siegeDone = false, siegeFailed = false, siegeDepotBoom = false;
 let siegeTargets = null;
+let siegeProtectTargets = null, siegeProtectPct = 0;
 let siegeProgress = { unlocked: 0, stars: {} };
 try {
   const sp = JSON.parse(localStorage.getItem('towerSiege') || '{}');
@@ -688,6 +709,7 @@ function siegeObjectiveText(L) {
     tower: `урони верх центрального донжона (${L.pct}%)`,
     breach: `пробей южную стену (${L.pct}%)`,
     depot: 'взорви пороховой склад во дворе (попади в бочки!)',
+    target: 'уничтожь цель на самой вершине (золотой маячок)',
   }[L.kind] || '';
 }
 
@@ -706,19 +728,47 @@ function renderSiegeLevels() {
     b.onclick = () => {
       if (locked) { toast('Сначала пройди предыдущий уровень 🏰'); return; }
       selectedLevel = i;
+      if (L.forceCmat) params.cMat = L.forceCmat;
       renderSiegeLevels();
+      syncUI();
     };
     box.appendChild(b);
   });
   updateSiegeInfo();
 }
 
+function materialNotes(comp, L) {
+  const n = [];
+  const tot = Math.max(1, comp.total);
+  const share = (m) => comp[m] / tot;
+  if (share('glass') > 0.25) n.push('⚠ Много стекла: бьётся от любого прямого попадания и от падений с высоты');
+  if (share('stone') > 0.5) n.push('🧱 Камень тяжёлый и крепкий: чугун может отскочить — бери вольфрам');
+  if (share('wood') > 0.5) n.push('🌳 Дерево лёгкое: держится долго, но ломается от сильных ударов');
+  if (comp.ice > 0) n.push('🧊 Есть лёд: скользко, конструкция норовит расползтись от слабых толчков');
+  if (comp.wedges > 0) n.push('🔺 Есть крыши-клинья: выбей опору — крыша съедет сама');
+  if (L.kind === 'depot') n.push('💡 Склад во дворе за южными воротами: целься в бочки или сноси стену над ними');
+  if (L.kind === 'tower') n.push('💡 Бей в основание башни или по углам: верх упадёт сам');
+  if (L.kind === 'target') n.push('💡 Маленькая цель на самой вершине — нужен точный выстрел, дробовик может помочь');
+  if (L.protect) n.push(`⚠ Донжон можно повредить не больше чем на ${L.protect.max}% — иначе провал!`);
+  if (L.wind) n.push('🌬 Ветер сносит ядра вбок: чем дальше цель — тем больше поправка');
+  if (L.forceCmat) n.push(`🔒 Арсенал ограничен уровнем: только «${CORE_MATS[L.forceCmat].label}»`);
+  return n;
+}
+
 function updateSiegeInfo() {
   const L = SIEGE_LEVELS[selectedLevel];
   if (!L) return;
+  const comp = presetComposition(L.shape, L.variant, L.bMat);
+  const icons = { wood: '🌳 дерево', stone: '🧱 камень', ice: '🧊 лёд', glass: '🔷 стекло' };
+  const chips = ['wood', 'stone', 'ice', 'glass'].filter((m) => comp[m] > 0)
+    .map((m) => `${icons[m]} ×${comp[m]}`).join(' · ');
   const windTxt = L.wind ? ` · 🌬 ветер ${L.wind > 0 ? '→' : '←'} ${Math.abs(L.wind)}` : '';
-  $('siegeInfo').textContent =
-    `«${L.name}»: цель — ${siegeObjectiveText(L)}. Выстрелов: ${L.shots} (★★★ — за ${L.par})${windTxt}. Снаряд, размер и скорость ядра — настройками выше.`;
+  const notes = materialNotes(comp, L);
+  $('siegeInfo').innerHTML =
+    `«<b>${L.name}</b>» — ${siegeObjectiveText(L)}<br>` +
+    `🏗 Состав: ${chips}${comp.wedges ? ` · 🔺 клиньев: ${comp.wedges}` : ''} (всего ${comp.total})<br>` +
+    `🎯 Выстрелов: ${L.shots} (★★★ — за ${L.par})${windTxt}` +
+    (notes.length ? `<br>${notes.join('<br>')}` : '');
 }
 
 function computeSiegeTargets(L) {
@@ -730,6 +780,7 @@ function computeSiegeTargets(L) {
     if (L.kind === 'destroy') t = true;
     else if (L.kind === 'tower') t = hy >= H * 0.55 && Math.hypot(hx, hz) < E * 0.45;
     else if (L.kind === 'breach') t = hz > E * 0.5 && hy <= H * 0.6;
+    else if (L.kind === 'target') t = hy >= H * 0.82 && Math.hypot(hx, hz) < E * 0.35;
     if (t) out.push(i);
   }
   return out;
@@ -740,10 +791,23 @@ async function buildSiegeLevel(idx) {
   if (!L) return;
   siegeLevelIdx = idx;
   params.shape = L.shape; params.variant = L.variant; params.bMat = L.bMat;
+  if (L.forceCmat) params.cMat = L.forceCmat;
   siegeShots = L.shots; siegeFired = 0; siegePct = 0;
   siegeDone = false; siegeFailed = false; siegeDepotBoom = false;
   await rebuild();
   siegeTargets = computeSiegeTargets(L);
+  siegeProtectTargets = L.protect ? computeSiegeTargets({ ...L, kind: 'tower' }) : null;
+  siegeProtectPct = 0;
+  // золотой маячок над целью (точность/склад): позиция — центроид целей или склада
+  if (L.kind === 'target' && siegeTargets.length) {
+    let cx = 0, cy = 0, cz = 0;
+    for (const i of siegeTargets) { const o = i * 3; cx += sim.home[o]; cy += sim.home[o + 1]; cz += sim.home[o + 2]; }
+    beaconY = cy / siegeTargets.length + 1.6;
+    beacon.position.set(cx / siegeTargets.length, beaconY, cz / siegeTargets.length);
+  } else if (L.kind === 'depot') {
+    beaconY = 2.2;
+    beacon.position.set(0, beaconY, 6.2);
+  }
   if (L.kind === 'depot') {
     // склад — три бочки в южной части двора: между донжоном (±4м) и стеной
     for (const [x, z] of [[0, 6.8], [2.2, 5.4], [-2.2, 5.4]]) placeBarrel(x, z, { depot: true });
@@ -781,6 +845,22 @@ function siegeTick() {
     toast(`🏆 «${L.name}» взят! ${'★'.repeat(stars)}${'☆'.repeat(3 - stars)} · выстрелов: ${siegeFired}. Следующий — в ⚙ меню`, 5000);
     return;
   }
+  if (L.protect && siegeProtectTargets && siegeProtectTargets.length) {
+    let pd = 0;
+    for (let k = 0; k < siegeProtectTargets.length; k++) {
+      const i = siegeProtectTargets[k], o = i * 3;
+      const dx = sim.pos[o] - sim.home[o], dy = sim.pos[o + 1] - sim.home[o + 1], dz = sim.pos[o + 2] - sim.home[o + 2];
+      if (sim.broken[i] || dx * dx + dy * dy + dz * dz > 0.64) pd++;
+    }
+    siegeProtectPct = Math.round(100 * pd / siegeProtectTargets.length);
+    if (siegeProtectPct > L.protect.max) {
+      siegeDone = true; siegeFailed = true;
+      $('btnFire').disabled = true;
+      sfx.boom();
+      toast(`💥 Донжон повреждён на ${siegeProtectPct}% (можно ${L.protect.max}%) — миссия провалена. Целься точнее: в бочки, не в башню!`, 5000);
+      return;
+    }
+  }
   if (siegeShots <= 0 && siegeFired > 0 && !siegeFailed && sim.isIdle()) {
     siegeFailed = true;
     toast(`💀 «${L.name}» устоял (${pct}% из ${L.pct}%). Открой ⚙ и попробуй снова — другой снаряд или целься в слабые места!`, 5000);
@@ -804,7 +884,56 @@ function checkCoreBarrels() {
   }
 }
 
-/* ================= пыль и вспышки (v2.6.0) ================= */
+
+/* ================= маячок цели и пунктир траектории (v2.7.0) ================= */
+const beacon = new THREE.Mesh(
+  new THREE.TorusGeometry(1.2, 0.09, 10, 36),
+  new THREE.MeshBasicMaterial({ color: 0xffc93c }),
+);
+beacon.rotation.x = Math.PI / 2;
+beacon.visible = false;
+scene.add(beacon);
+let beaconY = 2;
+
+const TRAJ_N = 44;
+const trajPos = new Float32Array(TRAJ_N * 3);
+trajPos.fill(-999);
+const trajGeo = new THREE.BufferGeometry();
+trajGeo.setAttribute('position', new THREE.BufferAttribute(trajPos, 3));
+const trajPts = new THREE.Points(trajGeo, new THREE.PointsMaterial({
+  color: 0xffffff, size: 0.22, transparent: true, opacity: 0.85, depthWrite: false,
+}));
+trajPts.frustumCulled = false;
+trajPts.visible = false;
+scene.add(trajPts);
+
+// баллистика без столкновений: спавн/скорость — как в makeCore для обычного ядра
+function updateTrajectory() {
+  const show = built && !barrelMode && engine && sim;
+  trajPts.visible = !!show;
+  if (!show) return;
+  const target = aimTarget();
+  const dist = target.distanceTo(camera.position);
+  const dir = target.clone().sub(camera.position).normalize();
+  const r = params.proj === 'giant' ? Math.min(2.0, params.coreR * 1.6) : params.coreR;
+  const d = Math.max(r + 1.2, Math.min(3.5, dist - r - 0.1), r * 2.8);
+  let px = camera.position.x + dir.x * d;
+  let py = Math.max(camera.position.y + dir.y * d, r + 0.05);
+  let pz = camera.position.z + dir.z * d;
+  let vx = dir.x * params.speed, vy = dir.y * params.speed, vz = dir.z * params.speed;
+  const wind = (siegeMode && siegeLevelIdx >= 0) ? SIEGE_LEVELS[siegeLevelIdx].wind : 0;
+  const dt = 0.055;
+  for (let i = 0; i < TRAJ_N; i++) {
+    const o = i * 3;
+    trajPos[o] = px; trajPos[o + 1] = py; trajPos[o + 2] = pz;
+    vy -= 9.81 * dt; vx += wind * dt;
+    px += vx * dt; py += vy * dt; pz += vz * dt;
+    if (py < 0) { for (let k = i + 1; k < TRAJ_N; k++) trajPos[k * 3 + 1] = -999; break; }
+  }
+  trajGeo.attributes.position.needsUpdate = true;
+}
+
+/* ================= пыль и вспышки (v2.7.0) ================= */
 const DUST_MAX = 900;
 const dustPos = new Float32Array(DUST_MAX * 3);
 const dustCol = new Float32Array(DUST_MAX * 3);
@@ -914,7 +1043,7 @@ async function initEngine() {
   switching = true;
   setLoading(true, 'Загрузка Rapier…');
   try {
-    // в SW прекэш лежит как ?v=2.6.0 (без буквы v) — следим, чтобы URL совпадал,
+    // в SW прекэш лежит как ?v=2.7.0 (без буквы v) — следим, чтобы URL совпадал,
     // иначе адаптер не найдётся в кэше при офлайн-запуске после обновления
     const mod = await import('./engines/rapier-engine.js?v=' + APP_VERSION.replace(/^v/, ''));
     engine = await mod.default();
@@ -1106,6 +1235,13 @@ function syncUI() {
     $(id).classList.toggle('hidden', siegeMode);
   $('siegeBox').classList.toggle('hidden', !siegeMode);
   if (siegeMode && !$('siegeLevels').childElementCount) renderSiegeLevels();
+  // уровень с forceCmat: остальные снаряды недоступны
+  const curL = siegeLevelIdx >= 0 ? SIEGE_LEVELS[siegeLevelIdx] : SIEGE_LEVELS[selectedLevel];
+  document.querySelectorAll('#cmats .shp').forEach((b) => {
+    const dis = siegeMode && curL && curL.forceCmat && b.dataset.cmat !== curL.forceCmat;
+    b.disabled = !!dis;
+    b.classList.toggle('locked', !!dis);
+  });
   const osg = $('optSiege');
   if (osg) osg.classList.toggle('active', siegeMode);
   const os = $('optSound');

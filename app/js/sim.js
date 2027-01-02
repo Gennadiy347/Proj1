@@ -519,6 +519,70 @@ function layoutTwin(variant) {
   return out;
 }
 
+// Храм (v2.7.0): платформа из плит, колонны по периметру, архитрав из балок
+// между колоннами, крыша — клин-призма (фронтоны-треугольники по торцам),
+// внутри — целла с собственной маленькой крышей. Колонны стоят на плитах
+// платформы ровно, архитрав сегментами между соседними колоннами.
+function templePieces(all, cx, cz, W, D, colH, roofH, mats) {
+  const P = (x, y, z, hx, hy, hz, mat, wedge) =>
+    all.push({ x: x + cx, y, z: z + cz, hx, hy, hz, mat, wedge: !!wedge, rotY: 0 });
+  // платформа и ступень спереди
+  for (let gx = -W / 2 + 1; gx <= W / 2 - 1; gx += 2)
+    for (let gz = -D / 2 + 1; gz <= D / 2 - 1; gz += 2)
+      P(gx, 0.5, gz, 1, 0.5, 1);
+  for (let gx = -W / 2 + 1; gx <= W / 2 - 1; gx += 2) P(gx, 0.25, D / 2 + 0.5, 1, 0.25, 0.5);
+  // колонны по периметру (1×2×1 стопками от верха платформы)
+  const colXs = [], colZs = [];
+  for (let gx = -W / 2 + 1; gx <= W / 2 - 1; gx += 2) colXs.push(gx);
+  for (let gz = -D / 2 + 1; gz <= D / 2 - 1; gz += 2) colZs.push(gz);
+  const colAt = (x, z) => {
+    for (let base = 1; base < 1 + colH; base += 2) {
+      const len = Math.min(2, 1 + colH - base);
+      P(x, base + len / 2, z, 0.5, len / 2, 0.5, mats.col);
+    }
+  };
+  for (const x of colXs) { colAt(x, -(D / 2 - 1)); colAt(x, D / 2 - 1); }
+  for (const z of colZs.slice(1, -1)) { colAt(-(W / 2 - 1), z); colAt(W / 2 - 1, z); }
+  // архитрав: балки-сegменты между соседними колоннами
+  const ay = 1 + colH + 0.5;
+  for (let i = 0; i + 1 < colXs.length; i++) {
+    const cxm = (colXs[i] + colXs[i + 1]) / 2;
+    P(cxm, ay, -(D / 2 - 1), 1, 0.5, 0.5, mats.arch);
+    P(cxm, ay, D / 2 - 1, 1, 0.5, 0.5, mats.arch);
+  }
+  for (let i = 0; i + 1 < colZs.length; i++) {
+    const czm = (colZs[i] + colZs[i + 1]) / 2;
+    P(-(W / 2 - 1), ay, czm, 0.5, 0.5, 1, mats.arch);
+    P(W / 2 - 1, ay, czm, 0.5, 0.5, 1, mats.arch);
+  }
+  // крыша-клинья: один большой клин, основание на архитраве по периметру
+  P(0, 1 + colH + 1 + roofH / 2, 0, W / 2 + 0.5, roofH / 2, D / 2 + 0.5, mats.roof, true);
+  // внутренняя целла: стены в два ряда балок + своя крыша-клиньш
+  for (const y of [1.5, 2.5]) {
+    P(0, y, -1, 2, 0.5, 0.5, 'wood');
+    P(-2, y, 0, 0.5, 0.5, 1, 'wood');
+    P(2, y, 0, 0.5, 0.5, 1, 'wood');
+    if (y > 2) P(0, y, 1, 2, 0.5, 0.5, 'wood');
+    else { P(-1.25, y, 1, 0.75, 0.5, 0.5, 'wood'); P(1.25, y, 1, 0.75, 0.5, 0.5, 'wood'); }
+  }
+  P(0, 3.75, 0, 2.5, 0.75, 1.75, 'wood', true);
+}
+
+function layoutTemple(variant) {
+  const all = [];
+  if (variant === 0) templePieces(all, 0, 0, 8, 6, 4, 2.5, { col: 'stone', arch: 'wood', roof: 'stone' });
+  else if (variant === 1) templePieces(all, 0, 0, 10, 8, 6, 3.5, { col: 'stone', arch: 'wood', roof: 'stone' });
+  else if (variant === 2) templePieces(all, 0, 0, 10, 8, 6, 3.5, { col: 'glass', arch: 'stone', roof: 'stone' });
+  else if (variant === 3) templePieces(all, 0, 0, 12, 10, 8, 4, { col: 'stone', arch: 'wood', roof: 'glass' });
+  else { // Акрополь: два храма и алтарь между ними
+    templePieces(all, -9, 0, 10, 8, 6, 3.5, { col: 'stone', arch: 'wood', roof: 'stone' });
+    templePieces(all, 9, 0, 10, 8, 6, 3.5, { col: 'stone', arch: 'stone', roof: 'wood' });
+    for (let l = 0; l < 3; l++) all.push({ x: 0, y: 0.5 + l, z: 0, hx: 1, hy: 0.5, hz: 1, mat: 'stone' });
+    all.push({ x: 0, y: 3.5, z: 0, hx: 0.5, hy: 0.5, hz: 0.5, mat: 'glass' });
+  }
+  return finishLayout(all, Infinity);
+}
+
 export const PRESETS = {
   ring: [
     { name: 'Кружок', n: 200 },
@@ -569,6 +633,13 @@ export const PRESETS = {
     { name: 'Усадьба', n: 0, gen: 'hut', variant: 3 },
     { name: 'Посёлок', n: 0, gen: 'hut', variant: 4 },
   ],
+  temple: [ // храмы с колоннами и клиновыми крышами (v2.7.0)
+    { name: 'Часовня', n: 0, gen: 'temple', variant: 0 },
+    { name: 'Храм', n: 0, gen: 'temple', variant: 1 },
+    { name: 'Стеклянный храм', n: 0, gen: 'temple', variant: 2 },
+    { name: 'Храмовое небо', n: 0, gen: 'temple', variant: 3 },
+    { name: 'Акрополь', n: 0, gen: 'temple', variant: 4 },
+  ],
   twin: [ // несколько комбо-замков рядом + колодец-донжон между ними
     { name: 'Двойной замок', n: 0, gen: 'twin', variant: 0 , combo: true },
     { name: 'Двойной замок+', n: 0, gen: 'twin', variant: 1 , combo: true },
@@ -590,6 +661,7 @@ const PRESET_GENS = {
   castle: (n, p) => layoutCastle(n, p.style ?? 1),
   jenga: (n, p) => layoutJenga(n, p.opts || {}),
   hut: (n, p) => layoutHut(p.variant ?? 0),
+  temple: (n, p) => layoutTemple(p.variant ?? 0),
   twin: (n, p) => layoutTwin(p.variant ?? 0),
 };
 
@@ -600,6 +672,19 @@ export function getPreset(shape, idx) {
 }
 
 // сколько элементов даст пресет (генератор без физики — для подписей в UI)
+// состав пресета по материалам (для брифингов осады): генератор без физики
+export function presetComposition(shape, idx, bMatId) {
+  const p = getPreset(shape, idx);
+  const layout = (PRESET_GENS[p.gen || shape] || layoutRing)(p.n, p);
+  const counts = { wood: 0, stone: 0, ice: 0, glass: 0, wedges: 0, total: layout.pts.length };
+  for (const pt of layout.pts) {
+    const m = pt.mat || bMatId || 'stone';
+    if (counts[m] !== undefined) counts[m]++;
+    if (pt.wedge) counts.wedges++;
+  }
+  return counts;
+}
+
 export function presetPieceCount(shape, idx) {
   const p = getPreset(shape, idx);
   const layout = (PRESET_GENS[p.gen || shape] || layoutRing)(p.n, p);

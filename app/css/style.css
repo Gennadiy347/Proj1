@@ -139,6 +139,7 @@ html, body {
 /* кампания «Осада»: сетка уровней */
 .siege-grid { grid-template-columns: repeat(3, 1fr); }
 .siege-grid .shp.locked { opacity: 0.45; }
+.shp.locked { opacity: 0.45; }
 .siege-grid .shp .stars { color: #ffc93c; letter-spacing: 1px; }
 
 .panel-head {
