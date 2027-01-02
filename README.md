@@ -22,6 +22,10 @@
 
 Node-проверка всей матрицы (формы × материалы, 100–5000 блоков): `node tools/physics-test.mjs`
 
+## Версии и откат
+
+★ **Известная рабочая версия — v2.4.1** (тег `v2.4.1-known-good`, коммит `b797e9c`): если что-то пойдёт не так, откат — `git checkout v2.4.1-known-good` (код) или архив со страницы [релиза](https://github.com/Gennadiy347/Proj1/releases/tag/v2.4.1-known-good). Подробная история и инструкция по откату — в [CHANGELOG.md](CHANGELOG.md).
+
 ## Установка на iPhone (Home Screen)
 
 1. Откройте сайт в **Safari**: https://gennadiy347.github.io/Proj1/
