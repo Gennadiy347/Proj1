@@ -34,6 +34,11 @@
 //      до 3, но НЕ пока живое ядро вблизи башни (иначе пробитие на 150 м/с
 //      ломается) и сбрасывается в максимум при каждом выстреле; на дешёвом
 //      шаге потолок возвращается к 8.
+//   5. Куски разного размера (v2.3.0): формы «Замок» и «Дженга» строятся из
+//      балок/столбов/плит (до 2000 элементов вместо 5000 кубиков при том же
+//      объёме) — активных тел и контактов в разы меньше, шаг физики дешевле
+//      в несколько раз. Пороги пола и соседство будилки обобщены на куски
+//      любого размера и поворота (мировая полувысота, ячейки 0.5 м).
 
 export const STEP = 1 / 60;
 
@@ -54,14 +59,17 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
 /* ================= раскладки башен (проверенные законы из PROMPT §4) ================= */
 function finishLayout(all, n) {
-  const pts = all.slice(0, n);
+  const pts = all.slice(0, n).map((p) => ({
+    x: p.x, y: p.y, z: p.z,
+    hx: p.hx ?? 0.5, hy: p.hy ?? 0.5, hz: p.hz ?? 0.5,
+  }));
   let maxTop = 0, extent = 0;
   for (const p of pts) {
-    if (p.y > maxTop) maxTop = p.y;
-    extent = Math.max(extent, Math.hypot(p.x, p.z));
+    if (p.y + p.hy > maxTop) maxTop = p.y + p.hy;
+    extent = Math.max(extent, Math.hypot(p.x, p.z) + Math.max(p.hx, p.hz));
   }
-  const layers = new Set(pts.map((p) => p.y.toFixed(2))).size;
-  return { pts, layers, h: maxTop + 0.5, extent: Math.max(extent + 0.5, 3) };
+  const layers = new Set(pts.map((p) => (p.y - p.hy).toFixed(2))).size;
+  return { pts, layers, h: maxTop, extent: Math.max(extent, 3) };
 }
 
 function layoutRing(n) {
@@ -142,7 +150,122 @@ function layoutWall(n) {
   return finishLayout(all, n);
 }
 
-export const LAYOUTS = { ring: layoutRing, solid: layoutSolid, pyramid: layoutPyramid, wall: layoutWall };
+// Дженга (v2.3.0): башня из балок разной длины. Каждый слой — квадрат s×s,
+// выложенный балками вдоль одной оси (сегменты длиной 3/2/1 со сдвигом по
+// слоям, как кирпичная кладка), следующий слой — поперёк. Балки опираются на
+// перекрестья ниже по всей длине. Элементов ~n/3 при том же объёме: физика
+// кратно дешевле кубической башни того же размера.
+function layoutJenga(n) {
+  const s = Math.round(clamp(Math.ceil(Math.sqrt(n / 17)), 3, 16));
+  const layers = Math.min(17, Math.ceil(n / (s * s)));
+  const off = (s - 1) / 2;
+  const all = [];
+  for (let l = 0; l < layers; l++) {
+    const y = 0.5 + l;
+    const alongX = l % 2 === 0;
+    for (let row = 0; row < s; row++) {
+      const c = row - off;
+      let pos = -s / 2;
+      let seg = 0;
+      while (pos < s / 2 - 1e-9) {
+        let len = 3 - ((seg + row + l) % 3 === 2 ? 1 : 0); // 3,3,2,3,3,2… со сдвигом
+        const remain = s / 2 - pos;
+        if (len > remain) len = remain;
+        if (remain - len > 0 && remain - len < 1) len = remain; // без осколков <1 м
+        const cen = pos + len / 2;
+        if (alongX) all.push({ x: cen, y, z: c, hx: len / 2, hy: 0.5, hz: 0.5 });
+        else all.push({ x: c, y, z: cen, hx: 0.5, hy: 0.5, hz: len / 2 });
+        pos += len;
+        seg++;
+      }
+    }
+  }
+  return finishLayout(all, Infinity);
+}
+
+// Замок (v2.3.0): стены из длинных балок (3×1×1, кладка со сдвигом по слоям),
+// угловые столбы 1×2×1, ворота с балкой-перемычкой, зубцы-кубики сверху,
+// в центре — донжон из плит 2×1×2 со ступенчатой крышей. Масштаб растёт с n,
+// число элементов при этом в разы меньше кубического аналога (потолок 2000).
+function layoutCastle(n) {
+  const c = Math.round(clamp(Math.sqrt(n / 8), 4, 16)); // полусторона периметра
+  let H = Math.round(clamp(c, 6, 16));
+  if (H % 2) H++; // чётная высота: угловые столбы ложатся ровно по 2 м
+  const all = [];
+  const P = (x, y, z, hx, hy, hz) => all.push({ x, y, z, hx, hy, hz });
+  // ряд балок вдоль X от x0 до x1 (края), первый отрезок — заданной длины (сдвиг кладки)
+  function runX(z, y, x0, x1, firstLen) {
+    let pos = x0, first = true;
+    while (pos < x1 - 1e-9) {
+      let len = first && firstLen ? firstLen : 3;
+      first = false;
+      const remain = x1 - pos;
+      if (len > remain) len = remain;
+      if (remain - len > 0 && remain - len < 1) len = remain;
+      P(pos + len / 2, y, z, len / 2, 0.5, 0.5);
+      pos += len;
+    }
+  }
+  function runZ(x, y, z0, z1, firstLen) {
+    let pos = z0, first = true;
+    while (pos < z1 - 1e-9) {
+      let len = first && firstLen ? firstLen : 3;
+      first = false;
+      const remain = z1 - pos;
+      if (len > remain) len = remain;
+      if (remain - len > 0 && remain - len < 1) len = remain;
+      P(x, y, pos + len / 2, 0.5, 0.5, len / 2);
+      pos += len;
+    }
+  }
+  const e0 = -c + 0.5, e1 = c - 0.5; // внутренняя длина стены между угловыми столбами
+  for (let l = 0; l < H; l++) {
+    const y = 0.5 + l;
+    const first = l % 2 ? 2 : 3;
+    runX(-c, y, e0, e1, first);                       // северная стена
+    runZ(-c, y, e0, e1, first);                       // западная
+    runZ(c, y, e0, e1, first);                        // восточная
+    if (l < 3) {                                      // южная с воротами 3×3
+      runX(c, y, e0, -1.5, first);
+      runX(c, y, 1.5, e1, 3);
+    } else if (l === 3) {                             // перемычка над воротами
+      runX(c, y, e0, -2.5, first);
+      P(0, y, c, 2.5, 0.5, 0.5);
+      runX(c, y, 2.5, e1, 3);
+    } else {
+      runX(c, y, e0, e1, first);
+    }
+  }
+  // угловые столбы 1×2×1 и шапки-кубики на них
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+    for (let base = 0; base < H; base += 2) P(sx * c, base + 1, sz * c, 0.5, 1, 0.5);
+    P(sx * c, H + 0.5, sz * c, 0.5, 0.5, 0.5);
+  }
+  // зубцы по верху стен
+  for (let t = -c + 1; t <= c - 1; t += 2) {
+    P(t, H + 0.5, -c, 0.5, 0.5, 0.5);
+    P(t, H + 0.5, c, 0.5, 0.5, 0.5);
+    P(-c, H + 0.5, t, 0.5, 0.5, 0.5);
+    P(c, H + 0.5, t, 0.5, 0.5, 0.5);
+  }
+  // донжон в центре: плиты 2×1×2, ступенчатая крыша; общая высота ≤16 м
+  const dn = clamp(Math.round(c / 3), 1, 5); // плит по стороне донжона (ширина 2*dn)
+  const Hd = Math.min(H + 2, 13);
+  for (let l = 0; l < Hd; l++) {
+    const y = 0.5 + l;
+    for (let gx = -(dn - 1); gx <= dn - 1; gx += 2)
+      for (let gz = -(dn - 1); gz <= dn - 1; gz += 2)
+        P(gx, y, gz, 1, 0.5, 1);
+  }
+  P(0, Hd + 0.5, 0, 1.5, 0.5, 1.5);        // крыша: широкая плита 3×1×3
+  P(0, Hd + 1.5, 0, 1, 0.5, 1);            // плита 2×1×2
+  P(0, Hd + 2.5, 0, 0.5, 0.5, 0.5);        // финиал-кубик
+  const out = finishLayout(all, Infinity);
+  if (out.pts.length > 2000) out.pts.length = 2000;
+  return out;
+}
+
+export const LAYOUTS = { ring: layoutRing, solid: layoutSolid, pyramid: layoutPyramid, wall: layoutWall, jenga: layoutJenga, castle: layoutCastle };
 
 /* ================= пороги глобального сна / будилки ================= */
 // Сон уровня набора (не по одному телу!): если КАЖДОЕ активное тело блока
@@ -161,12 +284,23 @@ const TIER2_VY = 0.4;
 const CALM_STREAK = 12;
 const CALM2_SINCE = 720;     // 12 сим-секунд с последнего выстрела/постройки
 const STEP_MOVE2 = 4e-4;     // >2 см за шаг ≈ >1.2 м/с — быстрый отсев без запроса скорости
-// Вжатие в пол: центр покоящегося на плоскости блока не ниже 0.5 м (грань),
-// на ребре/углу — выше. Центр <0.40 м = блок вдавлен глубже допустимого:
-// ярусам сна в этот момент не срабатывать, а спящего с центром <0.34 м —
+// Вжатие в пол: центр покоящегося на плоскости куска — на высоте его hy
+// (у кубика 0.5 м). Центр <0.8·hy = кусок вдавлен глубже допустимого:
+// ярусам сна в этот момент не срабатывать, а спящего с центром <0.68·hy —
 // будить, чтобы солвер его вытолкнул (случается при зажатии ядром у земли).
-const SUNK_TIER_Y = 0.40;
-const SUNK_WAKE_Y = 0.34;
+// Относительные пороги: у плит hy=0.25, у столбов hy=1 — абсолютные 0.40/0.34
+// для кубиков (0.8/0.68 от 0.5) здесь не работают.
+const SUNK_TIER_R = 0.8;
+const SUNK_WAKE_R = 0.68;
+
+// Мировая полувысота куска с учётом поворота: упавший столб 1×2×1 лежит
+// поперёк (центр на 0.5 при hy=1) — пороги вжатия обязаны смотреть на
+// повёрнутую высоту, иначе такой кусок вечно блокирует сон ярусов.
+function worldHalfY(qx, qy, qz, qw, hx, hy, hz) {
+  return Math.abs(2 * (qx * qy + qw * qz)) * hx
+    + Math.abs(1 - 2 * (qx * qx + qz * qz)) * hy
+    + Math.abs(2 * (qy * qz - qw * qx)) * hz;
+}
 // микрошаги быстрого ядра: не дальше MICRO_TRAVEL метров за один подшаг
 const MICRO_TRAVEL = 0.35;
 const MICRO_MAX = 8;
@@ -197,6 +331,7 @@ export class TowerSim {
     this.pos = new Float32Array(0);
     this.quat = new Float32Array(0);
     this.home = new Float32Array(0);
+    this.half = new Float32Array(0);
     this.counted = new Uint8Array(0);
     this.wakeMark = new Float32Array(0);  // disp², при котором последний раз будили соседей
     this.dirtyStamp = new Uint32Array(0);
@@ -251,26 +386,48 @@ export class TowerSim {
     this.pos = new Float32Array(count * 3);
     this.quat = new Float32Array(count * 4);
     this.home = new Float32Array(count * 3);
+    this.half = new Float32Array(count * 3); // полуоси кусков (для рендера и порогов пола)
     this.wakeMark = new Float32Array(count);
     this.counted = new Uint8Array(count);
     this.dirtyStamp = new Uint32Array(count);
 
-    // соседство по исходной решётке (для будилки: потерял опору — буди тех, кто сверху)
-    const grid = new Map();
-    const gkey = (x, y, z) => Math.round(x * 2) + ',' + Math.round(y * 2) + ',' + Math.round(z * 2);
-    layout.pts.forEach((p, i) => grid.set(gkey(p.x, p.y, p.z), i));
-    const NB = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
-    this.neighbors = layout.pts.map((p) =>
-      NB.map(([dx, dy, dz]) => grid.get(gkey(p.x + dx, p.y + dy, p.z + dz)))
-        .filter((v) => v !== undefined));
+    // Соседство для будилки — по занятым ячейкам 0.5 м: кусок регистрируется во
+    // всех своих ячейках, соседи — куски в соседних по грани ячейках. Для
+    // кубиков даёт ровно старое решёточное соседство; для балок/плит работает
+    // без изменений логики пробуждения (потерял опору — буди тех, кто сверху).
+    const cells = new Map();
+    layout.pts.forEach((p, i) => {
+      const x0 = Math.round((p.x - p.hx) * 2), x1 = Math.round((p.x + p.hx) * 2) - 1;
+      const y0 = Math.round((p.y - p.hy) * 2), y1 = Math.round((p.y + p.hy) * 2) - 1;
+      const z0 = Math.round((p.z - p.hz) * 2), z1 = Math.round((p.z + p.hz) * 2) - 1;
+      for (let cx = x0; cx <= x1; cx++) for (let cy = y0; cy <= y1; cy++) for (let cz = z0; cz <= z1; cz++) {
+        const k = cx + ',' + cy + ',' + cz;
+        let arr = cells.get(k);
+        if (!arr) { arr = []; cells.set(k, arr); }
+        arr.push(i);
+      }
+    });
+    const nbSets = layout.pts.map(() => new Set());
+    for (const [k, arr] of cells) {
+      const [cx, cy, cz] = k.split(',').map(Number);
+      for (const [dx, dy, dz] of [[1, 0, 0], [0, 1, 0], [0, 0, 1]]) {
+        const other = cells.get((cx + dx) + ',' + (cy + dy) + ',' + (cz + dz));
+        if (!other) continue;
+        for (const a of arr) for (const b of other) {
+          if (a !== b) { nbSets[a].add(b); nbSets[b].add(a); }
+        }
+      }
+    }
+    this.neighbors = nbSets.map((s) => [...s]);
 
     layout.pts.forEach((pt, i) => {
-      const h = e.addBox(pt.x, pt.y, pt.z, 0.5, bm.density, bm.friction);
+      const h = e.addBoxSized(pt.x, pt.y, pt.z, pt.hx, pt.hy, pt.hz, bm.density, bm.friction);
       this.blocks.push({ h });
       this.handleIdx.set(h.handle, i);
       const o = i * 3;
       this.pos[o] = pt.x; this.pos[o + 1] = pt.y; this.pos[o + 2] = pt.z;
       this.home[o] = pt.x; this.home[o + 1] = pt.y; this.home[o + 2] = pt.z;
+      this.half[o] = pt.hx; this.half[o + 1] = pt.hy; this.half[o + 2] = pt.hz;
       this.quat[i * 4 + 3] = 1;
     });
 
@@ -456,7 +613,7 @@ export class TowerSim {
             if (home[j * 3 + 1] >= hyHome) wakeQueue.push(j);
           }
         }
-        if (p.y < SUNK_TIER_Y) { tier1All = false; tier2All = false; }
+        if (p.y < worldHalfY(q.x, q.y, q.z, q.w, this.half[o], this.half[o + 1], this.half[o + 2]) * SUNK_TIER_R) { tier1All = false; tier2All = false; }
         // ГЛОБАЛЬНЫЙ сон: лишь флаги и кандидаты. Усыпление — после обхода и
         // только всему активному набору разом (см. шапку файла: по одному нельзя).
         if (move2 > STEP_MOVE2) {
@@ -496,8 +653,11 @@ export class TowerSim {
           const near = Math.hypot(core.x, core.z) < this.extent + 4 && core.y < this.height + 3;
           if (near) core.boom = true;
         }
-        // докатившееся ядро засыпает: иначе катится вечно и держит мир активным
-        if (sp < 1.2 && core.y < core.r + 0.6) {
+        // Остановившееся ядро засыпает: иначе катится/ползёт вечно и держит
+        // мир активным. Раньше — только у земли; ядро, застрявшее на башне
+        // (замок v2.3.0: на стене/донжоне), не засыпало никогда. На вершине
+        // дуги полёта окно скорости <1.2 м/с — ~15 шагов, нужно 72 подряд.
+        if (sp < 1.2) {
           if (++core.slow >= 72) { sleepQueue.push(core.h); core.slow = 0; }
         } else core.slow = 0;
       }
@@ -541,10 +701,12 @@ export class TowerSim {
       const y = pos[o + 1];
       const b = this.blocks[i];
       if (!b) continue;
+      const qo2 = i * 4;
+      const wy = worldHalfY(quat[qo2], quat[qo2 + 1], quat[qo2 + 2], quat[qo2 + 3], this.half[o], this.half[o + 1], this.half[o + 2]);
       if (y < -2.5 || Math.abs(pos[o]) > 850 || Math.abs(pos[o + 2]) > 850) {
-        e.teleport(b.h, clamp(pos[o], -700, 700), 0.55, clamp(pos[o + 2], -700, 700));
+        e.teleport(b.h, clamp(pos[o], -700, 700), wy + 0.05, clamp(pos[o + 2], -700, 700));
         if (this.awakeBlocks === 0) this.awakeBlocks = 1;
-      } else if (y < SUNK_WAKE_Y && e.isSleeping(b.h)) {
+      } else if (y < wy * SUNK_WAKE_R && e.isSleeping(b.h)) {
         e.wakeBody(b.h);
         if (this.awakeBlocks === 0) this.awakeBlocks = 1;
       }
